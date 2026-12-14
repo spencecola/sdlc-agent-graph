@@ -1,0 +1,39 @@
+{
+  "name": "sdlc-agent-graph",
+  "version": "0.1.0",
+  "description": "A build loop for AI coding agents: backlog cards move through a fixed state graph, and a CLI refuses any move that is not an edge, made by the wrong role, or missing that role's handoff.",
+  "type": "module",
+  "bin": {
+    "sdlc": "bin/sdlc.mjs"
+  },
+  "exports": {
+    ".": "./src/core.mjs",
+    "./run": "./src/run.mjs",
+    "./config": "./src/config.mjs",
+    "./runners/structured": "./src/runners/structured.mjs"
+  },
+  "files": [
+    "bin",
+    "src",
+    "scripts",
+    "agents",
+    "docs",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=20.11"
+  },
+  "keywords": [
+    "ai-agents",
+    "sdlc",
+    "kanban",
+    "claude-code",
+    "workflow",
+    "backlog"
+  ],
+  "license": "MIT"
+}

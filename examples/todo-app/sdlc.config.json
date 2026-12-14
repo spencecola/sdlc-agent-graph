@@ -1,0 +1,12 @@
+{
+  "human": { "role": "owner", "name": "the maintainer" },
+  "cli": "npx sdlc",
+  "title": "Todo app build board",
+  "idPrefix": "T",
+  "gates": { "commands": ["node --test test/"] },
+  "reviewers": [
+    { "agent": "code-reviewer" },
+    { "agent": "security-lens", "paths": ["^src/api/"] }
+  ],
+  "loop": { "branch": "sdlc/loop", "worktree": ".sdlc/worktrees/loop", "mainBranch": "main", "install": "" }
+}

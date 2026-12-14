@@ -1,0 +1,192 @@
+# The build loop
+
+A backlog of cards in `backlog/`, moved through nine states by agents that check each other. The
+human owns the gates. Everything else is agents, and no agent passes its own work.
+
+| | |
+|---|---|
+| **The graph** | [`src/core.mjs`](../src/core.mjs), behind the [`sdlc`](../bin/sdlc.mjs) CLI |
+| **One run** | [`src/run.mjs`](../src/run.mjs), steps through a [runner](../src/runners/README.md) |
+| **The stances** | [`agents/`](../agents/) |
+| **The scheduled entry** | [`scripts/sdlc-loop.sh`](../scripts/sdlc-loop.sh) |
+
+---
+
+## 1. The graph is code; the agents fill the nodes
+
+```
+Refinement ─▶ Backlog ─▶ Ready ─▶ In progress ─▶ Review ─▶ Testing ─▶ Demo ─▶ Accepted ─▶ Done
+ refiner      planner    HUMAN    tester writes   reviewers  tester     demo    HUMAN      HUMAN
+ writes,      plans,     approves acceptance      in         verifies   agent   accepts    merges and
+ planner      human      the plan tests, then     parallel,  against    builds             deploys;
+ challenges   ranks               implementer     findings   the        the                context
+                                  builds          verified   criteria   evidence           written
+     ▲                               ▲               │           │
+     └── planner sends back          └── send back ──┴───────────┘   (2 send-backs, then it waits for the human)
+```
+
+`sdlc move` is the only way a card changes state. It refuses:
+
+- a move that is not an edge above;
+- a move by the wrong role (`--by`), or without the latest handoff from that role carrying the
+  verdict the edge needs (`forward`, or `send_back` for a send-back) and a summary;
+- a third send-back: the card is flagged `needs: <human role>` instead, and holds the build slot
+  until the human unsticks it (`sdlc unstick <id> retry|replan|park --reason "<guidance>"`, or the
+  card's buttons on the served board). *Retry* is another round in In progress with the count at
+  zero, once per approved plan; *replan* returns it to Backlog for the planner, whose new plan the
+  human approves again; *park* returns it to Backlog waiting on plan approval, so the next Ready
+  story builds meanwhile. Re-planned and parked stories leave their earlier code on the loop
+  branch, and the next plan says what to keep. A story whose implementer, reviewer or tester handed
+  back `blocked` waits on the human the same way, with the same three ways out: run again, that
+  agent would block again;
+- a fourth round of refinement: after three challenges the planner sent back, the card waits for
+  the human's guidance (`sdlc approve <id> --reject "<guidance>"` in Refinement), which restarts
+  the count;
+- the human's gates (Ready, Accepted, Done) unless run from an interactive terminal through
+  `approve`, or dropped on the board that `serve` runs from one. `serve` refuses without a terminal
+  too; the page it opens carries a token that only that terminal printed, and the server answers
+  only its own address and page. A gate commits the card's folder alone, never code an agent has in
+  progress in the worktree;
+- In progress → Review until `sdlc gates` has passed on the commit being moved (a commit since
+  that touches only the backlog, such as the handoff, does not count as a change);
+- a commit by any role but the implementer or tester that takes code: the others commit their card
+  and their own files only (`ownFiles` in the config);
+- starting a story whose `after: [...]` names a story the human has not accepted yet: it is
+  planned, but the next Ready story builds instead. One started too early holds the slot until the
+  human sends it back to Ready ("Not yet" on the board, or `approve <id> --reject "<why>"`);
+- a demo asking for acceptance with no screenshot (`.png`/`.jpg` in the card's `demo/`); the board
+  shows the first one on the card;
+- Done without a validated feature context file.
+
+**An orchestrator agent is deliberately not in charge of routing.** An agent that routes can decide
+review isn't needed this time. Routing is `sdlc next`, which is plain code: finish what is in
+flight, then start the highest-priority Ready story, then refine. The model's judgement is used
+inside each node, where it is needed.
+
+## 2. Who checks whom
+
+| State | Does the work | Checked by | Rule that makes it a check |
+|---|---|---|---|
+| Refinement | `refiner` | `planner` | The planner can send a card back; the refiner cannot move it out |
+| Backlog | `planner` (the plan) | **the human** | Ready is human-only |
+| In progress | `tester` first, then `implementer` | gates (code) | The implementer may not edit the acceptance tests; `gates` proves it |
+| Review | `code-reviewer` and the project's lenses, chosen by the paths the story touches | a refuting verifier per finding, which also sorts it: **story** (breaks an acceptance criterion or the plan), **gap** (real, never promised), **pre_existing** | Only a high or medium *story* finding sends back; a gap or pre-existing finding becomes a follow-up story in Refinement. When most findings are in the last round's fixes, the review lead hands the story to the human instead. Reviewers describe the failure, never the fix |
+| Testing | `tester` | — | Verifies each acceptance criterion against evidence, not the implementer's summary |
+| Demo | `demo` | **the human** | Accepted is human-only |
+| Accepted | `context-writer` | a checker step + `validate` | Done needs a context file whose every cited path exists |
+
+**Deterministic checks are never an agent:** the configured gate commands, `sdlc validate`, and the
+untouched-acceptance-tests check all run inside `sdlc gates`.
+
+## 3. Cards and handoffs
+
+```
+backlog/F-014-account-time-zone/
+  card.md                         state, priority, acceptance criteria, decisions, what it waits on
+  handoffs/01-refiner.md          one per step, numbered, never edited after the step
+  handoffs/02-planner.md
+  demo.md                         the evidence the human accepts from
+  demo/01-after.png               the screenshot the board shows
+```
+
+Card front matter is one `key: value` per line, lists as `[a, b]`: `id, title, type
+(feature|story), parent, state, priority, size (S|M|L), milestone, areas, decisions, waiting_on,
+after, needs, attempts, acceptance_tests, acceptance_commit, feature_context, approvals`. The body
+has `## Why` and `## Acceptance criteria` with `- [ ] AC-n: …` lines.
+
+Every handoff has the same sections, so the next agent reads data, not a story:
+
+```markdown
+---
+from: implementer
+verdict: forward        # forward | send_back | blocked
+at: 2026-11-18
+---
+## Summary            what this step did, in two or three lines
+## Acceptance criteria  each AC-n: met / not met / not touched, with the evidence
+## Evidence           commands run and their results; files changed
+## For the next step  what to look at first, what is risky, what is unproven
+```
+
+**Features and stories.** A feature is split into stories by the refiner, each one run's worth: a
+vertical slice with its own acceptance criteria. A feature with stories shows on the board in the
+column of its least advanced story. A small feature can be its own story.
+
+## 4. One run
+
+`sdlc run` (what the loop script calls) does, in order:
+
+1. **Dispatch:** `sdlc next` names the work.
+2. **Context**, if a story was accepted: write its feature context, check it with a separate step
+   that defaults to failing it, fix what that finds.
+3. **Build**, if a story is in flight or Ready: take it as far as it goes in this run (In progress
+   → Review → Testing → Demo), with send-backs bounded. It stops when the story waits on the human,
+   when a step is `blocked`, or when a step did not move the card.
+4. **Refine:** up to two refinement steps on other cards (refine, challenge, or plan).
+5. **Board:** regenerate `backlog/board.html`.
+
+The orchestrator reads card state from the graph module directly, never through an agent's output,
+and treats an answer it cannot parse as a step that did not finish. (An earlier version asked an
+agent to run the CLI and relay its JSON; a reply cut off mid-JSON crashed the whole run.)
+
+**One story is built at a time,** in In progress, Review or Testing. A story in Demo or Accepted
+waits on the human, not on the loop, so the next Ready story starts. Everything runs in the loop
+worktree on the loop branch, so the branch carries every story built and not yet merged, each on
+top of the last. A later story may build on an earlier one the human has not accepted; if they
+send the earlier one back, its fix lands on top of both. Review still sees every story before the
+human does.
+
+## 5. Feature context, written on acceptance
+
+When a story is accepted, `context-writer` writes or extends `features/<feature id>-<slug>.md`, and
+the index `features/README.md` maps paths and topics to those files. Point your agent instructions
+file (CLAUDE.md, AGENTS.md) there, so any agent reads it before working in a path a feature covers.
+A context file says what was built and how it fits together, cites code and tests, and links the
+project's docs rather than restating them. `validate` checks every cited path exists.
+
+## 6. Running it
+
+```sh
+npx sdlc list                           # the board, in the terminal
+npx sdlc approve F-014                  # a human gate: Ready, Accepted, Done, or --reject "why"
+npx sdlc serve                          # the board, live: drag a card to approve or send it back
+npx sdlc unstick F-014 replan --reason "why"   # a story that waits on you: retry, replan or park
+                                        # (a card you send to In progress or Ready starts a run)
+npx sdlc board                          # backlog/board.html (read-only)
+npx sdlc init-loop --base main --install   # once: create the loop worktree
+SDLC_ROOT=$PWD node_modules/sdlc-agent-graph/scripts/sdlc-loop.sh   # one run, headless (what a schedule calls)
+```
+
+**Before it runs unattended:** the work it builds on is committed and merged, the loop worktree
+exists with its dependencies installed, and two or three runs have been watched. Install the
+schedule by hand, not from an agent.
+
+## 7. Known constraints
+
+- **The loop shares your machine.** Test suites that race on a shared local database flake when
+  you and the loop run them at once.
+- **It never pushes, deploys, merges, or contacts anyone.** Merging and deploying are the human's.
+- **A permission mode is the real boundary.** The graph refuses moves that are not an agent's, but
+  what an agent can do in the worktree is decided by the runner's permission settings.
+
+## Why each rule exists
+
+Each rule above was added after the loop did the wrong thing without it.
+
+| Rule | What happened first |
+|---|---|
+| A story sent back for a new plan takes the first refine slot | A re-plan the human was waiting on queued behind two new features being challenged |
+| Review sends back only for what the story promised; gaps become follow-up stories | Reviewers kept finding real but unpromised edge cases; each fix added code, and the next review found the edges of that code |
+| Findings mostly in the last round's fixes go to the human, not another round; reviewers describe failures, not fixes | A story went nine review rounds, each finding caused by the previous fix, with reviewers designing the patches |
+| A `blocked` handoff waits on the human with the unstick options | A blocked implementer showed as an ordinary In progress card, and the next run would have blocked again |
+| Approving a plan clears acceptance tests written for an earlier plan | A re-planned story's implementer refused to build because the old acceptance tests asserted the plan that was replaced |
+| Only the implementer and tester commit code | A planner's commit, made beside a build in the same worktree, swept that build's half-finished code into a "plan" commit |
+| The human can send a Ready story back to the planner | A Ready story depended on code that had just been re-planned, and there was no way to say "plan this again" |
+| Stories name what they build on (`after`) and wait for it to be accepted | A story started on code that was being re-planned underneath it |
+| The implementer reviews its own diff through the reviewers' lenses first; a third fix to the same mechanism is `blocked` | Each review round cost a full build, for cases the implementer could have found by reading its own diff |
+| Another round is allowed once per approved plan | Retrying the same approach after a story got stuck produced the same findings |
+| A story sent back twice can be unstuck (retry, replan, park), and each choice starts a run | A story sent back twice held the only build slot with no way out |
+| The loop script relaunches itself by an absolute path | A relaunch by a relative path from inside the worktree ran the worktree's older copy of the script, which looked for the worktree inside itself |
+| One story *built* at a time; Demo and Accepted don't hold the slot | A story waiting days for acceptance blocked every other story |
+| The human's moves start a run; a run asked for during a run runs again after it | Sending a card back meant waiting for the next scheduled run, and a request made mid-run was lost |
+| Gates commit nothing but the card; refusals are thrown, not exits | The board server died on a refusal, and a gate once committed an agent's work in progress |

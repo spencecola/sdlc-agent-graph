@@ -1,0 +1,497 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Build board</title>
+<style>
+/* Layout: a header that says what waits on the human, then nine columns that scroll sideways inside their own track. */
+:root {
+  --bg: #eef1ef; --surface: #ffffff; --sunk: #e3e8e5; --ink: #18211e; --muted: #5b6a64; --line: #cfd8d4;
+  --accent: #1d6b4f; --accent-soft: #d7ebe2; --amber: #9a5b00; --amber-soft: #fbecd2; --red: #a3302a; --red-soft: #f7dcda;
+  --display: system-ui, -apple-system, "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #121815; --surface: #1b2420; --sunk: #0d1210; --ink: #e4ebe7; --muted: #95a59e; --line: #2c3833;
+  --accent: #5cc49a; --accent-soft: #1d3a2e; --amber: #f0b45a; --amber-soft: #3a2c14; --red: #f08a80; --red-soft: #3d1f1c; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #121815; --surface: #1b2420; --sunk: #0d1210; --ink: #e4ebe7; --muted: #95a59e; --line: #2c3833;
+  --accent: #5cc49a; --accent-soft: #1d3a2e; --amber: #f0b45a; --amber-soft: #3a2c14; --red: #f08a80; --red-soft: #3d1f1c; color-scheme: dark }
+
+body { background: var(--bg); color: var(--ink); font-family: var(--display); font-size: 14px; line-height: 1.45; }
+.wrap { padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: 20px 32px; display: grid; gap: 18px; }
+h1 { font-stretch: 80%; font-weight: 700; font-size: 1.9rem; letter-spacing: -0.01em; margin: 0; text-wrap: balance; }
+.sub { color: var(--muted); font-size: 0.85rem; margin: 2px 0 0; }
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+header { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 12px; }
+.toggle { font: inherit; font-size: 0.85rem; border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 999px; padding: 6px 12px; cursor: pointer; }
+.toggle[aria-pressed="true"] { background: var(--amber-soft); border-color: var(--amber); color: var(--amber); }
+.toggle:focus-visible, .card:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; min-width: 0; }
+.panel h2 { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin: 0 0 6px; font-weight: 600; }
+.panel.you { border-color: var(--amber); background: var(--amber-soft); }
+.panel.you h2 { color: var(--amber); }
+.asks { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.asks li { display: grid; gap: 2px; }
+.asks code { font-family: var(--mono); font-size: 0.78rem; color: var(--ink); word-break: break-all; }
+.problems { color: var(--red); }
+
+.track { overflow-x: auto; scroll-snap-type: x proximity; padding-bottom: 6px; margin-inline: -4px; }
+.columns { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(240px, 270px); gap: 10px; padding-inline: 4px; }
+@media (max-width: 520px) { .columns { grid-auto-columns: 82vw; } }
+.col { background: var(--sunk); border-radius: 10px; padding: 10px; display: grid; align-content: start; gap: 8px; scroll-snap-align: start; min-width: 0; }
+.col-head { display: grid; gap: 1px; padding: 2px 2px 4px; }
+.col-head strong { font-stretch: 85%; font-size: 1rem; display: flex; justify-content: space-between; }
+.col-head .count { order: 2; font-family: var(--mono); color: var(--muted); font-weight: 400; font-size: 0.85rem; }
+.col-head small { color: var(--muted); font-size: 0.75rem; }
+.col.human .col-head strong::after { order: 1; content: "you"; font-size: 0.65rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--amber); border: 1px solid var(--amber); border-radius: 4px; padding: 0 4px; margin-left: auto; margin-right: 8px; align-self: center; }
+.empty { color: var(--muted); font-size: 0.8rem; padding: 4px 2px; }
+
+.card { text-align: left; font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 10px; display: grid; gap: 6px; cursor: pointer; width: 100%; }
+.card:hover { border-color: var(--muted); }
+.card.needs { border-color: var(--amber); box-shadow: inset 3px 0 0 var(--amber); }
+.card.blocked { box-shadow: inset 3px 0 0 var(--red); }
+.card .top { display: flex; justify-content: space-between; gap: 8px; font-size: 0.75rem; color: var(--muted); }
+.card .title { font-weight: 600; line-height: 1.3; }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.chip { font-size: 0.7rem; border-radius: 4px; padding: 1px 6px; background: var(--sunk); color: var(--muted); white-space: nowrap; }
+.chip.p { background: var(--accent-soft); color: var(--accent); font-family: var(--mono); }
+.chip.wait { background: var(--red-soft); color: var(--red); }
+.chip.ask { background: var(--amber-soft); color: var(--amber); }
+.last { font-size: 0.75rem; color: var(--muted); border-top: 1px dashed var(--line); padding-top: 6px; }
+.meter { height: 4px; background: var(--sunk); border-radius: 2px; overflow: hidden; }
+.meter i { display: block; height: 100%; background: var(--accent); }
+
+dialog { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--ink); width: min(680px, calc(100vw - 32px)); max-height: calc(100vh - 64px); padding: 0; }
+dialog::backdrop { background: rgb(0 0 0 / 0.35); }
+.dlg { padding: 18px 20px 96px; display: grid; gap: 14px; }
+.dlg h3 { margin: 0; font-size: 1.25rem; font-stretch: 85%; text-wrap: balance; }
+.dlg h4 { margin: 0 0 4px; font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
+.dlg p { margin: 0; max-width: 65ch; }
+.dlg ul { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
+.timeline { list-style: none; padding: 0 !important; }
+.timeline li { display: grid; grid-template-columns: 7.5em 1fr; gap: 8px; font-size: 0.85rem; }
+.close { justify-self: end; font: inherit; background: none; border: 1px solid var(--line); color: var(--ink); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+@media (prefers-reduced-motion: no-preference) { .card { transition: border-color 0.15s; } }
+
+/* Served from a terminal (sdlc serve): the human's gates are a drag. */
+.card[draggable="true"] { cursor: grab; }
+.card.dragging { opacity: 0.5; }
+.col.drop-ok { outline: 2px dashed var(--accent); outline-offset: -2px; background: var(--accent-soft); }
+.col.drop-no { opacity: 0.55; }
+.live { font-size: 0.75rem; color: var(--accent); border: 1px solid var(--accent); border-radius: 999px; padding: 2px 8px; }
+.gate { display: grid; gap: 10px; }
+.gate textarea { font: inherit; width: 100%; min-height: 5em; border: 1px solid var(--line); border-radius: 6px; padding: 8px; background: var(--bg); color: var(--ink); box-sizing: border-box; }
+.dlg .row { display: flex; gap: 8px; justify-content: end; flex-wrap: wrap; }
+.btn { font: inherit; border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; cursor: pointer; background: var(--surface); color: var(--ink); }
+.btn.go { background: var(--accent); border-color: var(--accent); color: var(--surface); }
+.btn.back { background: var(--amber-soft); border-color: var(--amber); color: var(--amber); }
+.toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 8px 14px; border-radius: 8px; font-size: 0.85rem; max-width: min(90vw, 640px); z-index: 10; }
+.toast.err { background: var(--red); }
+.thumb { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; object-position: top; border-radius: 6px; border: 1px solid var(--line); background: var(--sunk); }
+.shots { display: grid; gap: 10px; }
+.shots figure { margin: 0; display: grid; gap: 4px; }
+.shots img { width: 100%; border-radius: 6px; border: 1px solid var(--line); }
+.shots figcaption { font-family: var(--mono); font-size: 0.75rem; color: var(--muted); }
+
+/* Motion: a card an agent is working on breathes and carries a moving stripe; a card an agent has
+   just moved glides from its old lane and glows once. Off for anyone who asks for reduced motion. */
+.card.working { position: relative; overflow: hidden; border-color: var(--accent); }
+.card.working::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 3px;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent); background-size: 50% 100%; background-repeat: no-repeat; }
+.chip.work { background: var(--accent-soft); color: var(--accent); display: inline-flex; align-items: center; gap: 5px; }
+.chip.work::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.runbar { display: inline-flex; align-items: center; gap: 6px; font-size: 0.8rem; color: var(--accent); }
+.runbar[hidden] { display: none; }
+.runbar::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+@media (prefers-reduced-motion: no-preference) {
+  .card.working { animation: breathe 2.4s ease-in-out infinite; }
+  .card.working::before { animation: sweep 1.6s linear infinite; }
+  .chip.work::before, .runbar::before { animation: blink 1.2s ease-in-out infinite; }
+  .card.arrived { animation: arrive 1.8s ease-out; }
+  .card.fresh { animation: fadein 0.6s ease-out; }
+}
+.blurbs { display: grid; gap: 4px; border-top: 1px dashed var(--line); padding-top: 6px; }
+.blurb { font-size: 0.75rem; line-height: 1.35; color: var(--ink); display: grid; grid-template-columns: auto 1fr; gap: 0 6px; }
+.blurb b { font-weight: 600; color: var(--accent); }
+.blurb span { overflow-wrap: anywhere; }
+.blurb small { grid-column: 2; color: var(--muted); font-size: 0.68rem; }
+.blurb.quiet b, .blurb.quiet small { color: var(--amber); }
+@media (prefers-reduced-motion: no-preference) {
+  .blurb.new { animation: blurbin 0.5s ease-out; }
+  .blurb.new span { background: linear-gradient(90deg, var(--accent-soft), transparent) no-repeat; background-size: 100% 100%; animation: blurbglow 2.5s ease-out forwards; }
+}
+@keyframes blurbin { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes blurbglow { from { background-size: 100% 100%; } to { background-size: 0% 100%; } }
+@keyframes breathe { 0%, 100% { box-shadow: 0 0 0 0 var(--accent-soft); } 50% { box-shadow: 0 0 0 5px var(--accent-soft); } }
+@keyframes sweep { from { background-position: -100% 0; } to { background-position: 200% 0; } }
+@keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
+@keyframes arrive { 0% { box-shadow: 0 0 0 6px var(--accent); } 100% { box-shadow: 0 0 0 0 transparent; } }
+@keyframes fadein { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+</style>
+
+<div class="wrap">
+  <header>
+    <div>
+      <h1 id="title">Build board</h1>
+      <p class="sub" id="generated"></p>
+      <span class="runbar" id="runbar" hidden></span>
+    </div>
+    <button class="toggle" id="mine" aria-pressed="false">Only what needs me</button>
+  </header>
+  <section class="summary" id="summary"></section>
+  <div class="track"><div class="columns" id="columns"></div></div>
+</div>
+<dialog id="detail"><div class="dlg" id="detail-body"></div></dialog>
+<dialog id="gate"><form class="dlg gate" id="gate-body" method="dialog"></form></dialog>
+
+<script>
+let DATA = /*BOARD_DATA*/null;
+// Served by `sdlc serve`, the page carries the terminal's token in its fragment and a drop applies
+// the human's gate. Opened as a file, it is read-only.
+const TOKEN = location.hash.slice(1);
+const LIVE = !!(DATA && DATA.serve && TOKEN);
+const COLUMNS = {
+  refinement: ["Refinement", "refiner writes, planner challenges"],
+  backlog: ["Backlog", "you rank, planner plans"],
+  ready: ["Ready", "you approved the plan", true],
+  in_progress: ["In progress", "tester first, then implementer"],
+  review: ["Review", "reviewers in parallel, findings verified"],
+  testing: ["Testing", "tester checks every criterion"],
+  demo: ["Demo", "evidence for you to accept", true],
+  accepted: ["Accepted", "context written, you merge", true],
+  done: ["Done", "merged and deployed", true],
+};
+const UNSTICK = {
+  retry: { to: "in_progress", verb: "Another round", hint: "What should the implementer do differently? Send-backs count from zero." },
+  replan: { to: "backlog", verb: "Re-plan it", hint: "What should the new plan change? Its code so far stays on the loop branch; the plan says what to keep." },
+  park: { to: "backlog", verb: "Park it", hint: "Why park it? Approving its plan later resumes it; the next Ready story builds meanwhile." },
+};
+const CFG = (DATA && DATA.config) || { human: { role: "owner", name: "the owner" }, cli: "npx sdlc", title: "Build board", loopBranch: "sdlc/loop", backlogDir: "backlog" };
+const ASK = { "approve-plan": "approve the plan", accept: "accept the demo", [CFG.human.role]: "your call: sent back too often", blocked: "your call: blocked on a decision" };
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const fmtDate = (iso) => new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+// The human's moves, by lane: what a drop from one lane on another means (core.mjs EDGES, human).
+const GATES = {
+  "backlog>ready": { action: "approve", verb: "Approve the plan" },
+  "demo>accepted": { action: "approve", verb: "Accept the demo" },
+  "ready>backlog": { action: "reject", verb: "Back to the planner for a new plan" },
+  "in_progress>ready": { action: "reject", verb: "Not yet: back to Ready" },
+  "demo>in_progress": { action: "reject", verb: "Send back to In progress" },
+  "accepted>done": { action: "approve", verb: "Mark done (merged and deployed)" },
+};
+const gateFor = (c, to) => {
+  const g = GATES[`${c.state}>${to}`];
+  if (!g || !c.leaf) return null;
+  if (c.state === "backlog" && c.needs !== "approve-plan") return null;
+  return g;
+};
+let onlyMine = false;
+try { onlyMine = localStorage.getItem("board-mine") === "1"; } catch (e) {}
+
+function needsMe(c) { return !!c.needs || (c.display_state === "accepted" && c.feature_context); }
+
+// What a running loop is on: the story in flight if there is one, and the cards it is refining.
+// Only known when served: the server reads the run's lock.
+const ROLE_AT = { in_progress: "implementer", review: "reviewers", testing: "tester", demo: "demo" };
+function working() {
+  // Working means an agent was heard from: its transcript names the card. What the run will do later
+  // (the next plan steps) is "up next", not working.
+  const on = new Map();
+  if (!DATA.run || !DATA.run.active) return on;
+  for (const [id, lines] of Object.entries(DATA.activity || {})) on.set(id, lines.map((a) => a.role).join(", "));
+  return on;
+}
+function upNext() {
+  const up = new Map();
+  if (!DATA.run || !DATA.run.active) return up;
+  if (DATA.next.build) up.set(DATA.next.build.id, ROLE_AT[DATA.next.build.state] || "dispatcher");
+  for (const r of DATA.next.refine) up.set(r.id, r.action === "refine" ? "refiner" : "planner");
+  return up;
+}
+const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+let lastState = null, WORK = new Map(), UP = new Map();
+const SEEN = new Map();
+let RENDERED = false; // the first paint shows what is there; only what changes after it animates in
+const dur = (ms) => ms < 60_000 ? "under a minute" : `${Math.round(ms / 60_000)} min`;
+const ago = (ms) => ms < 60_000 ? "just now" : ms < 3_600_000 ? `${Math.round(ms / 60_000)} min ago${ms > 5 * 60_000 ? " · quiet" : ""}` : "over an hour ago · quiet";
+// Served, images come from the server; opened as backlog/board.html, from the card's own folder.
+const shotUrl = (c, f) => LIVE ? `/shots/${encodeURIComponent(c.folder)}/${encodeURIComponent(f)}` : `${c.folder}/demo/${f}`;
+
+function render() {
+  if (!DATA) { document.getElementById("generated").textContent = "No data: run sdlc board"; return; }
+  document.title = CFG.title;
+  document.getElementById("title").textContent = CFG.title;
+  // Where every card stood, and where it was drawn, before this render: a card that changed lane
+  // glides from there (FLIP), so an agent's move is seen rather than noticed later.
+  const before = new Map([...document.querySelectorAll(".card[data-id]")].map((b) => [b.dataset.id, b.getBoundingClientRect()]));
+  const prev = lastState;
+  lastState = new Map(DATA.cards.map((c) => [c.id, c.display_state]));
+  WORK = working(); UP = upNext();
+  document.getElementById("generated").textContent = `${LIVE ? "Live" : "Generated"} ${fmtDate(DATA.generated)} from ${CFG.backlogDir}/ · ${DATA.cards.length} cards` +
+    (LIVE ? " · drag a card to approve or send it back" : "");
+  const rb = document.getElementById("runbar");
+  rb.hidden = !(DATA.run && DATA.run.active);
+  if (DATA.run && DATA.run.active) rb.textContent = `Loop running since ${new Date(DATA.run.since).toLocaleTimeString(undefined, { timeStyle: "short" })}`;
+  const mine = document.getElementById("mine");
+  mine.setAttribute("aria-pressed", String(onlyMine));
+
+  const summary = document.getElementById("summary");
+  summary.replaceChildren();
+  const asks = DATA.cards.filter(needsMe);
+  const you = el("div", "panel" + (asks.length ? " you" : ""));
+  you.append(el("h2", null, asks.length ? `Waiting on you · ${asks.length}` : "Nothing waiting on you"));
+  const ul = el("ul", "asks");
+  for (const c of asks) {
+    const li = el("li");
+    li.append(el("span", null, `${c.id} · ${ASK[c.blocked ? "blocked" : c.needs] || "merge, deploy, then approve done"}`));
+    li.append(el("code", null, `${CFG.cli} ${c.needs === CFG.human.role ? `unstick ${c.id} retry|replan|park --reason "..."` : `approve ${c.id}`}`));
+    ul.append(li);
+  }
+  you.append(ul);
+  summary.append(you);
+
+  const flight = DATA.cards.find((c) => c.leaf && ["in_progress", "review", "testing", "demo", "accepted"].includes(c.state));
+  const fl = el("div", "panel");
+  fl.append(el("h2", null, "In flight"));
+  fl.append(el("div", null, flight ? `${flight.id} · ${COLUMNS[flight.state][0]}` : "Nothing. The next run starts the top Ready story."));
+  if (flight) fl.append(el("div", "sub", flight.title));
+  summary.append(fl);
+
+  const nx = el("div", "panel");
+  nx.append(el("h2", null, "Next run"));
+  const n = DATA.next, parts = [];
+  if (n.context) parts.push(`write feature context for ${n.context.id}`);
+  if (n.build) parts.push(`${n.build.state === "ready" ? "start" : "continue"} ${n.build.id}`);
+  for (const r of n.refine) parts.push(`${r.action} ${r.id}`);
+  nx.append(el("div", null, parts.length ? parts.join(" · ") : "Nothing to do"));
+  if (n.note) nx.append(el("div", "sub", n.note));
+  summary.append(nx);
+
+  if (DATA.problems.length) {
+    const pr = el("div", "panel");
+    pr.append(el("h2", "problems", `Validation · ${DATA.problems.length}`));
+    for (const p of DATA.problems.slice(0, 6)) pr.append(el("div", "sub problems", p));
+    summary.append(pr);
+  }
+
+  const cols = document.getElementById("columns");
+  cols.replaceChildren();
+  for (const s of DATA.states) {
+    const [name, owner, human] = COLUMNS[s];
+    // A feature still being split holds its stories inside its card. Once it is split (its own state
+    // has left Refinement), each story shows in its own column, even when a new story of it, such as
+    // a review's follow-up, puts the feature back in Refinement.
+    const cards = DATA.cards.filter((c) => c.display_state === s && (!c.parent || !DATA.cards.some((f) => f.id === c.parent && f.state === "refinement")))
+      .filter((c) => !onlyMine || needsMe(c))
+      .sort((a, b) => (a.priority || 99) - (b.priority || 99) || a.id.localeCompare(b.id));
+    const col = el("section", "col" + (human ? " human" : ""));
+    col.setAttribute("aria-label", name);
+    const head = el("div", "col-head");
+    const strong = el("strong", null, name);
+    strong.append(el("span", "count", String(cards.length)));
+    head.append(strong, el("small", null, owner));
+    col.append(head);
+    if (LIVE) dropTarget(col, s);
+    if (!cards.length) col.append(el("div", "empty", onlyMine ? "Nothing for you here" : "Empty"));
+    for (const c of cards) col.append(cardEl(c));
+    cols.append(col);
+  }
+  RENDERED = true;
+  if (prev && !reduced()) for (const b of document.querySelectorAll(".card[data-id]")) {
+    const id = b.dataset.id, was = prev.get(id);
+    if (was === undefined) { b.classList.add("fresh"); continue; }
+    if (was === lastState.get(id)) continue;
+    b.classList.add("arrived");
+    const from = before.get(id), to = b.getBoundingClientRect();
+    if (from && b.animate) b.animate([{ transform: `translate(${from.left - to.left}px, ${from.top - to.top}px)` }, { transform: "none" }],
+      { duration: 700, easing: "cubic-bezier(.2,.7,.2,1)" });
+  }
+}
+
+function cardEl(c) {
+  const role = WORK.get(c.id);
+  const b = el("button", "card" + (c.needs ? " needs" : "") + (c.waiting_on.length ? " blocked" : "") + (role ? " working" : ""));
+  b.type = "button";
+  b.dataset.id = c.id;
+  const top = el("div", "top");
+  top.append(el("span", "mono", c.id), el("span", null, c.type === "story" ? `story of ${c.parent}` : c.stories.length ? `${c.stories.length} stories` : c.milestone || ""));
+  b.append(top, el("div", "title", c.title));
+  const chips = el("div", "chips");
+  if (role) chips.append(el("span", "chip work", `${role} working`));
+  else if (UP.has(c.id)) chips.append(el("span", "chip", `up next this run: ${UP.get(c.id)}`));
+  if (c.priority) chips.append(el("span", "chip p", `P${c.priority}`));
+  if (c.size) chips.append(el("span", "chip", c.size));
+  if (c.type !== "story" && c.milestone && c.stories.length) chips.append(el("span", "chip", c.milestone));
+  if (c.waiting_on.length) chips.append(el("span", "chip wait", `waits on ${c.waiting_on.join(", ")}`));
+  if (c.unmet && c.unmet.length) chips.append(el("span", "chip wait", `after ${c.unmet.join(", ")}`));
+  if (c.needs) chips.append(el("span", "chip ask", ASK[c.blocked ? "blocked" : c.needs] || c.needs));
+  if (c.attempts) chips.append(el("span", "chip", `sent back ${c.attempts}×`));
+  if (chips.childElementCount) b.append(chips);
+  if (c.criteria.length) {
+    const m = el("div", "meter"); const i = el("i");
+    i.style.width = `${Math.round(100 * c.criteria.filter((a) => a.done).length / c.criteria.length)}%`;
+    m.append(i); m.title = `${c.criteria.filter((a) => a.done).length} of ${c.criteria.length} criteria met`;
+    b.append(m);
+  }
+  // A card in Demo or later shows what changed.
+  if ((c.screenshots || []).length && ["demo", "accepted", "done"].includes(c.display_state)) {
+    const img = el("img", "thumb"); img.src = shotUrl(c, c.screenshots[0]); img.alt = `Screenshot: ${c.screenshots[0]}`; img.loading = "lazy";
+    b.append(img);
+  }
+  const lines = (DATA.activity || {})[c.id];
+  if (lines && lines.length) {
+    const box = el("div", "blurbs"); box.setAttribute("aria-live", "polite");
+    for (const a of lines) {
+      const key = `${c.id}|${a.role}`, age = Date.now() - new Date(a.at).getTime();
+      // Waiting on a command it started (tests, the gates) is work, not silence, until it runs long.
+      const quiet = age > (a.waiting ? 20 : 5) * 60_000;
+      const d = el("div", "blurb" + (RENDERED && SEEN.get(key) !== a.text ? " new" : "") + (quiet ? " quiet" : ""));
+      SEEN.set(key, a.text);
+      d.append(el("b", null, a.role), el("span", null, a.text),
+        el("small", null, a.waiting ? `running for ${dur(age)}${quiet ? " · longer than usual" : ""}` : ago(age)));
+      box.append(d);
+    }
+    b.append(box);
+  }
+  const h = c.handoffs.at(-1);
+  if (h) b.append(el("div", "last", `${h.from} · ${h.verdict.replace("_", " ")} · ${h.at}`));
+  b.addEventListener("click", () => openCard(c));
+  if (LIVE && STATES_FROM.has(c.state) && c.leaf) {
+    b.draggable = true;
+    b.addEventListener("dragstart", (e) => { dragging = c; b.classList.add("dragging"); e.dataTransfer.setData("text/plain", c.id); e.dataTransfer.effectAllowed = "move"; markTargets(c); });
+    b.addEventListener("dragend", () => { dragging = null; b.classList.remove("dragging"); markTargets(null); });
+  }
+  return b;
+}
+
+function openCard(c) {
+  const body = document.getElementById("detail-body");
+  body.replaceChildren();
+  const close = el("button", "close", "Close");
+  close.addEventListener("click", () => document.getElementById("detail").close());
+  body.append(close, el("div", "sub mono", `${c.id} · ${COLUMNS[c.display_state][0]}${c.parent ? ` · story of ${c.parent}` : ""}`), el("h3", null, c.title));
+  if (c.why) { const s = el("div"); s.append(el("h4", null, "Why"), el("p", null, c.why)); body.append(s); }
+  if (c.criteria.length) {
+    const s = el("div"); s.append(el("h4", null, "Acceptance criteria"));
+    const ul = el("ul"); for (const a of c.criteria) ul.append(el("li", null, `${a.done ? "✓" : "○"} ${a.id}: ${a.text}`));
+    s.append(ul); body.append(s);
+  }
+  if ((c.screenshots || []).length) {
+    const s = el("div"); s.append(el("h4", null, `Screenshots · ${c.screenshots.length}`));
+    const g = el("div", "shots");
+    for (const f of c.screenshots) {
+      const fig = el("figure"), a = el("a"), img = el("img");
+      img.src = a.href = shotUrl(c, f); a.target = "_blank"; img.alt = f; img.loading = "lazy";
+      a.append(img); fig.append(a, el("figcaption", null, f)); g.append(fig);
+    }
+    s.append(g); body.append(s);
+  }
+  if (c.stories.length) { const s = el("div"); s.append(el("h4", null, "Stories"), el("p", "mono", c.stories.join(", "))); body.append(s); }
+  const facts = [["Areas", c.areas.join(", ")], ["Decisions", c.decisions.join(", ")], ["Waits on", c.waiting_on.join(", ")], ["Builds on", c.after.join(", ")], ["Feature context", c.feature_context]].filter(([, v]) => v);
+  if (facts.length) { const s = el("div"); s.append(el("h4", null, "Details")); for (const [k, v] of facts) s.append(el("p", null, `${k}: ${v}`)); body.append(s); }
+  if (c.handoffs.length) {
+    const s = el("div"); s.append(el("h4", null, "Handoffs"));
+    const ul = el("ul", "timeline");
+    for (const h of c.handoffs) { const li = el("li"); li.append(el("span", "mono", `${h.at}`), el("span", null, `${h.from} · ${h.verdict.replace("_", " ")}${h.summary ? ` — ${h.summary}` : ""}`)); ul.append(li); }
+    s.append(ul); body.append(s);
+  }
+  if (LIVE) {
+    const acts = el("div", "row");
+    for (const [edge, g] of Object.entries(GATES)) {
+      const [from, to] = edge.split(">");
+      if (from !== c.state || !gateFor(c, to)) continue;
+      const btn = el("button", "btn " + (g.action === "reject" ? "back" : "go"), g.verb);
+      btn.type = "button";
+      btn.addEventListener("click", () => { document.getElementById("detail").close(); askGate(c, to, g); });
+      acts.append(btn);
+    }
+    // Sending a plan back keeps the card in Backlog, so it is a button, not a drag.
+    if (c.state === "backlog" && c.needs === "approve-plan" && c.leaf) {
+      const btn = el("button", "btn back", "Send the plan back"); btn.type = "button";
+      btn.addEventListener("click", () => { document.getElementById("detail").close(); askGate(c, "backlog", { action: "reject", verb: "Send the plan back to the planner" }); });
+      acts.append(btn);
+    }
+    // A story that waits on the human: another round, a new plan, or parked so the next story builds.
+    if (c.needs === CFG.human.role && ["in_progress", "review", "testing"].includes(c.state) && c.leaf) {
+      for (const [choice, u] of Object.entries(UNSTICK)) {
+        if (choice === "retry" && c.retried) continue;
+        const btn = el("button", "btn " + (choice === "retry" ? "go" : "back"), u.verb); btn.type = "button";
+        btn.addEventListener("click", () => { document.getElementById("detail").close(); askGate(c, u.to, { action: "unstick", choice, verb: u.verb, hint: u.hint }); });
+        acts.append(btn);
+      }
+    }
+    if (acts.childElementCount) { const s = el("div"); s.append(el("h4", null, "Your call"), acts); body.append(s); }
+  }
+  document.getElementById("detail").showModal();
+}
+
+const STATES_FROM = new Set(Object.keys(GATES).map((k) => k.split(">")[0]));
+let dragging = null;
+function markTargets(c) {
+  for (const col of document.querySelectorAll(".col")) {
+    col.classList.remove("drop-ok", "drop-no");
+    if (!c || col.dataset.state === c.state) continue;
+    col.classList.add(gateFor(c, col.dataset.state) ? "drop-ok" : "drop-no");
+  }
+}
+function dropTarget(col, state) {
+  col.dataset.state = state;
+  col.addEventListener("dragover", (e) => { if (dragging && gateFor(dragging, state)) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; } });
+  col.addEventListener("drop", (e) => {
+    e.preventDefault();
+    const c = dragging; dragging = null; markTargets(null);
+    const g = c && gateFor(c, state);
+    if (g) askGate(c, state, g);
+  });
+}
+
+function askGate(c, to, g) {
+  const dlg = document.getElementById("gate"), form = document.getElementById("gate-body");
+  form.replaceChildren();
+  form.append(el("div", "sub mono", `${c.id} · ${COLUMNS[c.state][0]} → ${COLUMNS[to][0]}`), el("h3", null, g.verb + "?"), el("p", null, c.title));
+  let reason = null;
+  if (g.action === "reject" || g.action === "unstick") {
+    reason = el("textarea"); reason.required = true; reason.placeholder = g.hint || "Why — the next agent reads this first";
+    const label = el("label", null, g.action === "unstick" ? "Your guidance" : "Reason"); label.append(reason); form.append(label);
+  }
+  const row = el("div", "row");
+  const cancel = el("button", "btn", "Cancel"); cancel.value = "cancel"; cancel.type = "button";
+  cancel.addEventListener("click", () => dlg.close());
+  const ok = el("button", "btn " + (g.action === "approve" || g.choice === "retry" ? "go" : "back"), g.verb); ok.type = "submit";
+  row.append(cancel, ok); form.append(row);
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    if (reason && !reason.value.trim()) return reason.focus();
+    ok.disabled = true;
+    try {
+      const r = await fetch("/gate", { method: "POST", headers: { "content-type": "application/json", "x-board-token": TOKEN },
+        body: JSON.stringify({ id: c.id, from: c.state, action: g.action, choice: g.choice, reason: reason ? reason.value.trim() : undefined }) });
+      const body = await r.json();
+      dlg.close();
+      toast(r.ok ? body.message : body.error, !r.ok);
+    } catch (err) { dlg.close(); toast(`Not changed: ${err.message}`, true); }
+    await refresh();
+  };
+  dlg.showModal();
+  (reason || ok).focus();
+}
+
+async function refresh() {
+  try { const r = await fetch("/data", { cache: "no-store" }); if (r.ok) { DATA = await r.json(); render(); } } catch (e) {}
+}
+function toast(text, err) {
+  const t = el("div", "toast" + (err ? " err" : ""), text); t.setAttribute("role", "status");
+  document.body.append(t); setTimeout(() => t.remove(), 6000);
+}
+
+document.getElementById("mine").addEventListener("click", () => {
+  onlyMine = !onlyMine;
+  try { localStorage.setItem("board-mine", onlyMine ? "1" : "0"); } catch (e) {}
+  render();
+});
+render();
+// Live, the board follows the loop: agents move cards while it is open.
+if (LIVE) setInterval(() => { if (!dragging && !document.querySelector("dialog[open]")) refresh(); }, 5000);
+</script>

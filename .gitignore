@@ -1,0 +1,9 @@
+node_modules/
+.sdlc/
+backlog/board.html
+backlog/**/.gates.json
+examples/*/.sdlc/
+examples/*/backlog/board.html
+examples/*/backlog/**/.gates.json
+.DS_Store
+*.log
