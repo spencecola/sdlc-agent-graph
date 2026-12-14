@@ -61,7 +61,18 @@ while IFS= read -r step; do
   bash -c "$step" || echo "prepare failed: $step (refinement runs; a build's gates may fail)"
 done < <(cfg loop.prepare)
 
+# The Jira sync (docs/jira.md), when the config asks for a pass around each run: before, so the run
+# sees what changed in Jira; after, so Jira sees what the run did. A failed pass is logged, not fatal.
+jira_pass() {
+  if [ "$(cfg jira.enabled)" = "true" ] && [ "$(cfg jira.syncAroundRun)" = "true" ]; then
+    SDLC_JIRA_IN_RUN=1 SDLC_NO_RUN="$1" node "$PKG/bin/sdlc.mjs" jira sync || echo "jira sync failed (exit $?)"
+  fi
+}
+# Before the run, a gate given in Jira needs no new run: this one picks it up.
+jira_pass 1
+
 node "$PKG/bin/sdlc.mjs" run --today "$TODAY" --dir "$LOOP" && status=0 || status=$?
+jira_pass 0
 
 # A story that reached Demo waits on the human; if the next one is Ready to start, run again for it.
 # Only a new start, never a story already in flight, so a story that cannot progress does not loop.

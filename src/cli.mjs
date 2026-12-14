@@ -14,6 +14,7 @@
  *   board [--out <file>]              the board as a read-only HTML file
  *   init-loop --base <ref> [--install]   create the loop worktree once
  *   run [--today YYYY-MM-DD] [--dir <worktree>]   one run of the loop (what the loop script calls)
+ *   jira check | sync | watch [--interval <seconds>]   the Jira Cloud sync (docs/jira.md)
  */
 import { relative } from "node:path";
 import { configValue } from "./config.mjs";
@@ -31,7 +32,8 @@ const USAGE = `  list | show <id> [--json] | validate | next | config [<key>]
   serve [--port <n>]
   board [--out <file>]
   init-loop --base <ref> [--install]
-  run [--today YYYY-MM-DD] [--dir <worktree>]`;
+  run [--today YYYY-MM-DD] [--dir <worktree>]
+  jira check | sync | watch [--interval <seconds>]`;
 
 export async function main(argv = process.argv.slice(2)) {
   const flag = (name) => { const i = argv.indexOf(`--${name}`); return i >= 0 ? argv[i + 1] : undefined; };
@@ -81,6 +83,7 @@ export async function main(argv = process.argv.slice(2)) {
       case "serve": await p.serve(flag("port")); return null;
       case "board": console.log(p.board(flag("out"))); break;
       case "init-loop": console.log(p.initLoop(flag("base"), argv.includes("--install"))); break;
+      case "jira": return await jira(p, a1, flag);
       default: console.error(`sdlc: unknown command ${cmd}\n\nUsage: sdlc <command>\n\n${USAGE}`); return 1;
     }
     return 0;
@@ -88,5 +91,47 @@ export async function main(argv = process.argv.slice(2)) {
     if (!(err instanceof SdlcError)) throw err;
     console.error(`sdlc: ${err.message}`);
     return err.code;
+  }
+}
+
+/**
+ * The Jira Cloud sync (docs/jira.md). `check` needs only credentials; `sync` and `watch` also need
+ * jira.enabled. A pass waits while a loop run holds the worktree, unless the loop script runs it.
+ */
+async function jira(p, sub, flag) {
+  const J = p.config.jira;
+  const { JiraError, clientFromConfig } = await import("./jira/client.mjs");
+  const { checkSetup, syncOnce } = await import("./jira/sync.mjs");
+  const log = (s) => console.error(s);
+  if (!["check", "sync", "watch"].includes(sub)) throw new SdlcError("jira takes check, sync or watch [--interval <seconds>]");
+  if (sub !== "check" && !J.enabled) throw new SdlcError("the Jira sync is off: set jira.enabled in sdlc.config.json");
+  let client;
+  try { client = clientFromConfig(J, process.env, { log }); } catch (err) { throw new SdlcError(err.message); }
+  if (sub === "check") {
+    const r = await checkSetup({ config: p.config, client });
+    for (const l of r.lines) console.log(l);
+    for (const m of r.missing) console.log(`missing: ${m}`);
+    console.log(r.ok ? "the Jira setup has everything the config names" : `${r.missing.length} thing(s) missing`);
+    return r.ok ? 0 : 1;
+  }
+  const pass = async () => {
+    if (process.env.SDLC_JIRA_IN_RUN !== "1" && p.runStatus().active) { log("jira: a loop run is going; this pass waits for the next one"); return; }
+    const r = await syncOnce({ project: p, client, log, startRun: (id) => p.startRun(id) });
+    const counts = ["imported", "created", "pulled", "pushed", "transitions", "gates", "refused", "conflicts"]
+      .filter((k) => r[k].length).map((k) => `${r[k].length} ${k}`);
+    if (r.comments) counts.push(`${r.comments} comments`);
+    if (r.links) counts.push(`${r.links} links`);
+    console.log(`jira: ${counts.length ? counts.join(", ") : "nothing changed"}${r.problems.length ? `; ${r.problems.length} problem(s)` : ""}`);
+    return r;
+  };
+  if (sub === "sync") {
+    try { const r = await pass(); return r?.problems.length ? 2 : 0; }
+    catch (err) { if (err instanceof JiraError) throw new SdlcError(err.message); throw err; }
+  }
+  const seconds = Math.max(15, Number(flag("interval")) || 90);
+  log(`jira: a pass every ${seconds} s; Ctrl-C stops it`);
+  for (;;) {
+    try { await pass(); } catch (err) { log(`jira: ${err.message}`); }
+    await new Promise((ok) => setTimeout(ok, seconds * 1000));
   }
 }

@@ -94,6 +94,9 @@ export async function runOnce({ today = new Date().toISOString().slice(0, 10), d
   runner ??= await loadRunner(c.runner.name, p);
   const cwd = p.home;
   const env = { ...process.env, PATH: `${shim(p.stateDir)}${delimiter}${process.env.PATH ?? ""}`, SDLC_ROOT: cwd };
+  // No agent gets the Jira credentials: with jira.allowGates on, a transition made with them would
+  // count as the human's approval (docs/jira.md).
+  for (const k of [c.jira?.emailEnv, c.jira?.tokenEnv]) if (k) delete env[k];
   const ctx = [
     `You are one step of the build loop (docs/loop.md of the sdlc-agent-graph tool). Work only in ${cwd}, on the branch ${c.loop.branch}.`,
     "Change card state only with the `sdlc` command (it is on your PATH): it refuses moves that are not yours.",

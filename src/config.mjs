@@ -64,6 +64,40 @@ export const DEFAULTS = {
   },
   // A trailer added to agents' commits (e.g. "Co-Authored-By: ..."); none by default.
   commitTrailer: "",
+  // Jira Cloud sync (docs/jira.md). Off unless enabled. Credentials come from the environment only.
+  jira: {
+    enabled: false,
+    site: "",                       // https://your-site.atlassian.net
+    project: "",                    // the project key
+    jql: "",                        // which work items become cards; default: the project's epics and stories
+    emailEnv: "JIRA_EMAIL",
+    tokenEnv: "JIRA_API_TOKEN",
+    issueTypes: { feature: "Epic", story: "Story" },
+    // Each state's Jira status. Several states may share one; the label shows the exact state.
+    statuses: {
+      refinement: "To Do", backlog: "To Do", ready: "To Do",
+      in_progress: "In Progress",
+      review: "In Review", testing: "In Review", demo: "In Review",
+      accepted: "Done", done: "Done",
+    },
+    stateLabelPrefix: "sdlc:",
+    // Card areas become labels with this prefix, or components (which must exist in the project).
+    areas: "labels",
+    areaLabelPrefix: "area:",
+    linkType: "Blocks",
+    // Card priority n is the n-th name; a lower card priority than the list's length takes the last.
+    priorities: ["Highest", "High", "Medium", "Low", "Lowest"],
+    // Custom field ids, e.g. customfield_10016. Empty: the field is not synced.
+    fields: { storyPoints: "", flagged: "", epicName: "" },
+    points: { S: 1, M: 3, L: 8 },
+    // Acceptance criteria as an ADF task list (checkboxes), or a bullet list if a site refuses task lists.
+    criteriaAs: "taskList",
+    // Let a person's transition in Jira give the human's gates. See docs/jira.md before turning it on.
+    allowGates: false,
+    // The loop script runs a sync pass before and after each run.
+    syncAroundRun: false,
+    stateFile: ".sdlc/jira-state.json",
+  },
 };
 
 const isObj = (v) => v && typeof v === "object" && !Array.isArray(v);

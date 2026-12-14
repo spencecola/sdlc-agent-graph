@@ -9,6 +9,7 @@ human owns the gates. Everything else is agents, and no agent passes its own wor
 | **One run** | [`src/run.mjs`](../src/run.mjs), steps through a [runner](../src/runners/README.md) |
 | **The stances** | [`agents/`](../agents/) |
 | **The scheduled entry** | [`scripts/sdlc-loop.sh`](../scripts/sdlc-loop.sh) |
+| **The Jira Cloud sync** | [`src/jira/`](../src/jira/), [`jira.md`](jira.md) |
 
 ---
 
@@ -56,7 +57,10 @@ Refinement ─▶ Backlog ─▶ Ready ─▶ In progress ─▶ Review ─▶ T
   human sends it back to Ready ("Not yet" on the board, or `approve <id> --reject "<why>"`);
 - a demo asking for acceptance with no screenshot (`.png`/`.jpg` in the card's `demo/`); the board
   shows the first one on the card;
-- Done without a validated feature context file.
+- Done without a validated feature context file;
+- a gate given anywhere but `approve` or the served board, unless the config opens the one other
+  door: `jira.allowGates`, where a person's transition in Jira asks the same gate through the same
+  checks ([`jira.md`](jira.md)). An agent's move made in Jira is refused and put back.
 
 **An orchestrator agent is deliberately not in charge of routing.** An agent that routes can decide
 review isn't needed this time. Routing is `sdlc next`, which is plain code: finish what is in

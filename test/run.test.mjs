@@ -135,3 +135,20 @@ test("a story waiting on the human is not run; a card in Demo that already asked
   assert.deepEqual(runner.calls, []);
   assert.deepEqual(report.steps, []);
 });
+
+test("no agent step gets the Jira credentials, so no agent can transition a work item into a gate", async () => {
+  const r = repo([["F-002-b", card("F-002", { priority: 2 })]], { jira: { tokenEnv: "MY_JIRA_TOKEN" } });
+  const runner = fake(() => ({ value: { verdict: "forward", summary: "refined" } }));
+  const saved = { JIRA_EMAIL: process.env.JIRA_EMAIL, MY_JIRA_TOKEN: process.env.MY_JIRA_TOKEN };
+  process.env.JIRA_EMAIL = "sync@example.com";
+  process.env.MY_JIRA_TOKEN = "not-a-real-token";
+  try {
+    await runOnce({ root: r.root, runner, log: quiet });
+  } finally {
+    for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+  }
+  assert.equal(runner.calls.length, 1);
+  assert.equal(runner.calls[0].env.JIRA_EMAIL, undefined);
+  assert.equal(runner.calls[0].env.MY_JIRA_TOKEN, undefined);
+  assert.ok(runner.calls[0].env.PATH);
+});

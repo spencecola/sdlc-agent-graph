@@ -20,7 +20,7 @@ export const STATES = ["refinement", "backlog", "ready", "in_progress", "review"
 // the order they were built.
 export const BUILDING = ["in_progress", "review", "testing"];
 const KEYS = ["id", "title", "type", "parent", "state", "priority", "size", "milestone", "areas", "decisions",
-  "waiting_on", "after", "needs", "attempts", "acceptance_tests", "acceptance_commit", "feature_context", "approvals", "updated"];
+  "waiting_on", "after", "needs", "attempts", "acceptance_tests", "acceptance_commit", "feature_context", "approvals", "jira", "updated"];
 const LISTS = new Set(["areas", "decisions", "waiting_on", "after", "acceptance_tests", "approvals"]);
 
 /** `human: true` edges are the human's gates; every other edge belongs to one agent role. */
@@ -61,6 +61,9 @@ export const UNSTICK = {
 const STARTS_RUN = ["in_progress", "ready", "done"];
 
 const today = () => new Date().toISOString().slice(0, 10);
+
+/** The role a tracker sync commits as. Like the human's gates, it commits the card's folder alone. */
+export const SYNC_ROLE = "jira-sync";
 
 // A refusal is thrown, not exited on, so the board's server can answer it instead of dying; the CLI
 // turns it back into `sdlc: <msg>` and the exit code.
@@ -162,6 +165,31 @@ export function project(root = findRoot(), { home, config: overrides } = {}) {
     return kids.map((k) => k.meta.state).sort((a, b) => rank(a) - rank(b))[0];
   }
 
+  /**
+   * A new card in Refinement, written by something other than an agent step (a tracker sync importing
+   * a work item). It gets the next free id: <prefix>-NNN for a feature, <parent>.k for a story.
+   */
+  function addCard({ type = "feature", parent = "", title, priority = "", body = "", extra = {} }) {
+    if (!String(title ?? "").trim()) fail("a card needs a title");
+    const cards = loadCards();
+    let id;
+    if (type === "story") {
+      byId(cards, parent);
+      const ks = cards.filter((c) => c.meta.parent === parent).map((c) => Number(c.meta.id.split(".")[1]) || 0);
+      id = `${parent}.${Math.max(0, ...ks) + 1}`;
+    } else {
+      const ns = cards.map((c) => Number(/^[A-Z0-9]+-(\d+)/.exec(c.meta.id)?.[1]) || 0);
+      id = `${config.idPrefix}-${String(Math.max(0, ...ns) + 1).padStart(3, "0")}`;
+    }
+    const slug = String(title).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "") || "card";
+    const dir = join(BACKLOG, `${id}-${slug}`);
+    mkdirSync(join(dir, "handoffs"), { recursive: true });
+    const meta = { id, title: String(title).trim(), type, parent: type === "story" ? parent : "", state: "refinement", priority, size: "",
+      areas: [], decisions: [], waiting_on: [], after: [], needs: "", attempts: 0, ...extra };
+    save({ meta, body, dir });
+    return id;
+  }
+
   function save(card) {
     card.meta.updated = today();
     writeFileSync(join(card.dir, "card.md"), serializeCard(card));
@@ -185,9 +213,9 @@ export function project(root = findRoot(), { home, config: overrides } = {}) {
     const mine = existsSync(BACKLOG) ? readdirSync(BACKLOG).filter((d) => d.startsWith(`${base}-`) || d.startsWith(`${base}.`)) : [];
     const paths = mine.map((d) => `${config.backlogDir}/${d}`);
     if (paths.length) git("add", "-A", "--", ...paths);
-    const human = role === HUMAN;
+    const human = role === HUMAN || role === SYNC_ROLE;
     if (!(human ? paths.length && git("diff", "--cached", "--name-only", "--", ...paths) : git("diff", "--cached", "--name-only"))) return;
-    const trailer = !human && config.commitTrailer ? `${config.commitTrailer}\n` : "";
+    const trailer = role !== HUMAN && config.commitTrailer ? `${config.commitTrailer}\n` : "";
     const msg = `${id}: ${message}\n\nAgent-Role: ${role}\n${trailer}`;
     // A gate commits only the card's paths, even if an agent has something else staged.
     execFileSync("git", ["-C", HOME, "commit", "-q", "-F", "-", ...(human ? ["--", ...paths] : [])], { input: msg });
@@ -536,6 +564,30 @@ export function project(root = findRoot(), { home, config: overrides } = {}) {
     return `${id}: ${s} → ${to}`;
   }
 
+  /**
+   * A gate given in an issue tracker (docs/jira.md): someone moved the card's work item to the status
+   * or label of state `to`. This is a separate door from `approve` and the served board, and it is
+   * shut unless the project's config says `jira.allowGates: true`, because opening it makes anyone
+   * who can transition the work item able to give the human's approval. Every check is the graph's
+   * own: an edge that does not exist, an agent's edge, a plan not asked for, a send-back without a
+   * reason are refused with the same words as anywhere else.
+   */
+  function trackerGate(id, to, { by, reason, source = "Jira" } = {}) {
+    const c = byId(loadCards(), id);
+    const from = c.meta.state;
+    if (from === to) fail(`${id} is in ${to} already`);
+    const edge = EDGES[`${from}>${to}`];
+    if (!edge) fail(`${from} → ${to} is not an edge of the graph`);
+    if (!edge.human) fail(`${from} → ${to} belongs to ${edge.by}, not a person in ${source}`);
+    if (config.jira?.allowGates !== true) fail(`${from} → ${to} is ${HUMANS} gate, and gates from ${source} are off (jira.allowGates)`);
+    const reject = rank(to) < rank(from) ? String(reason ?? "") : undefined;
+    if (gateTarget(c, reject) !== to) fail(`${from} → ${to} is not ${HUMANS} gate from ${from}`);
+    return applyGate(id, reject, `${source}, by ${String(by || "someone").trim()}`);
+  }
+
+  /** Whether a card waits on the human: flagged, blocked, or challenged too often. */
+  const needsHuman = (c) => waitsOnHuman(c) || stuck(c);
+
   // Another round is allowed once per approved plan: a story stuck again after one is a plan problem.
   const retried = (c) => {
     const since = c.handoffs.findLastIndex((h) => h.from === HUMAN && /^Approved: backlog → ready/.test(h.summary ?? ""));
@@ -760,6 +812,7 @@ export function project(root = findRoot(), { home, config: overrides } = {}) {
   return {
     root, home: HOME, backlog: BACKLOG, stateDir: STATE_DIR, loopDir: LOOP_DIR, config,
     loadCards, list, show, cardData, validate, next, newHandoff, move, start, request, gates, commit,
+    addCard, saveCard: save, trackerGate, needsHuman,
     gateTarget, applyGate, approve, unstickTarget, applyUnstick, unstick, retried, challenges, blocked, unmet,
     boardData, board, boardServer, serve, runStatus, activity, recordActivity, startRun, initLoop,
   };

@@ -17,7 +17,8 @@ Refinement ─▶ Backlog ─▶ Ready ─▶ In progress ─▶ Review ─▶ T
 
 and the `sdlc` CLI **refuses** any move that is not an edge, made by the wrong role, or missing
 that role's handoff. The human's gates (Ready, Accepted, Done, and unsticking a story) run only from
-an interactive terminal or from a board served on localhost, where dragging a card is the gate.
+an interactive terminal or from a board served on localhost, where dragging a card is the gate
+(or, only if you turn it on, from a transition in Jira: [`docs/jira.md`](docs/jira.md)).
 
 Because enforcement lives in the CLI and not in the agent's instructions, any agent that can run
 shell commands works. An agent that decides review isn't needed this time gets
@@ -133,11 +134,24 @@ terminal, so no agent can open your gates.
     { "agent": "security-lens", "paths": ["^src/auth/"] }
   ],
   "ownFiles": { "context-writer": ["features"], "reviewer": ["review-findings.jsonl"], "refiner": ["QUESTIONS.md"] },
-  "runner": { "name": "claude", "permissionMode": "auto" }
+  "runner": { "name": "claude", "permissionMode": "auto" },
+  "jira": { "enabled": true, "site": "https://your-site.atlassian.net", "project": "APP" }
 }
 ```
 
 `sdlc config [<key>]` prints the resolved value.
+
+## Jira Cloud
+
+`sdlc jira sync` mirrors the backlog to a Jira Cloud project and back: a work item created in Jira
+becomes a card in Refinement, a card made in the repo becomes an Epic or a Story, each state shows
+as a status and an `sdlc:<state>` label, handoffs become comments, and a story that waits on you is
+flagged. Jira owns the summary, priority and the description while a card is in Refinement; the
+repo owns the state, the criteria after Refinement, and the handoffs. A person moving a work item
+in Jira asks the graph, which refuses as it does anywhere else and puts the item back. Gates from
+Jira are off unless `jira.allowGates` is on, which makes a Jira transition count as your approval.
+`sdlc jira check` validates the setup first. Polling only (`sdlc jira watch`, or a pass around each
+loop run); Jira Cloud only. See [`docs/jira.md`](docs/jira.md).
 
 ## Adding a reviewer lens
 
@@ -168,12 +182,13 @@ sdlc gates <id> | commit <id> --by <role> --message <msg>
 sdlc approve <id> [--reject <why>] | unstick <id> retry|replan|park --reason <words>
 sdlc serve [--port <n>] | board [--out <file>]
 sdlc init-loop --base <ref> [--install] | run [--today YYYY-MM-DD] [--dir <worktree>]
+sdlc jira check | sync | watch [--interval <seconds>]
 ```
 
 ## Roadmap
 
-- **Jira (and other tracker) sync:** mirror card state and handoff summaries to an issue tracker,
-  with the CLI still the only writer of state.
+- ~~**Jira sync**~~: done for Jira Cloud ([`docs/jira.md`](docs/jira.md)). Next: webhooks instead
+  of polling, and other trackers (GitHub Issues, Linear) behind the same mapping.
 - **A GitHub Copilot CLI runner**, and others, behind the same runner interface.
 - Per-step cost and time in the run report and on the board.
 

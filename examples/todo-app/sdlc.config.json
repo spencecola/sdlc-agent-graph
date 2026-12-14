@@ -8,5 +8,13 @@
     { "agent": "code-reviewer" },
     { "agent": "security-lens", "paths": ["^src/api/"] }
   ],
-  "loop": { "branch": "sdlc/loop", "worktree": ".sdlc/worktrees/loop", "mainBranch": "main", "install": "" }
+  "loop": { "branch": "sdlc/loop", "worktree": ".sdlc/worktrees/loop", "mainBranch": "main", "install": "" },
+  "jira": {
+    "enabled": false,
+    "site": "https://your-site.atlassian.net",
+    "project": "TODO",
+    "fields": { "storyPoints": "", "flagged": "" },
+    "allowGates": false,
+    "syncAroundRun": false
+  }
 }
