@@ -191,6 +191,13 @@ approval. The loop removes `JIRA_EMAIL` and `JIRA_API_TOKEN` (or the names you c
 every agent step's environment, but an agent with other Jira credentials, or a person with a Jira
 account the loop's agents can use, can still transition work items.
 
+**Keep the token out of your shell profile.** Removing the variables from a step's environment
+does not help if the agent's shell puts them back: coding agents commonly start their shell from
+your profile (`~/.zshrc`, `~/.bashrc`), so an `export JIRA_API_TOKEN=…` there reaches every agent.
+With `allowGates` on, set the token only in the terminal or service that runs `sdlc jira watch`
+(for example, read it from your OS keychain or secret manager in that one command), never in a
+profile, and never in a file inside the repo the agents work in.
+
 ### Human gates on agent steps
 
 A card waiting at a human gate on an agent step ([`loop.md`](loop.md) §5) is labelled
