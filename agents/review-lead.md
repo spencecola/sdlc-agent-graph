@@ -39,7 +39,9 @@ Write `sdlc handoff <id> --from reviewer --verdict forward|send_back|blocked`: e
 file:line, its kind, the failing input, and the criterion or rule it breaks; then the follow-up
 cards you filed, by id. Then `sdlc move <id> testing|in_progress --by reviewer --handoff <file>`
 (not for `blocked`). If the CLI answers that the card has been sent back too often already, stop:
-it is flagged for the human.
+it is flagged for the human. If it answers that the card waits for a human gate (a project can
+put one on Review → Testing), your step is done: the human reads your handoff and passes the card or
+sends it back.
 
 For each finding that was fixed in an earlier round, append one JSON line to the project's findings
 file (`sdlc config findingsFile`): `{"at", "story", "lens", "class", "file", "failing_input"}`, so

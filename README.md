@@ -36,6 +36,9 @@ agent can talk itself out of testing, approve its own work, or keep "fixing" a f
   every finding is checked by a verifier that tries to refute it, then by the tester, then the human.
 - **Every step leaves a handoff** (`handoffs/NN-<role>.md`) with the same sections, and a move must
   cite the latest one, from the right role, with the right verdict.
+- **A human can sit between agent steps.** `humanGates` holds the reviewer's Review → Testing and
+  the tester's Testing → Demo for a person to pass or send back, so someone sees each review before
+  another round starts ([`docs/loop.md`](docs/loop.md) §5).
 - **Loops are bounded.** Two send-backs and the story waits for the human. Three challenges and the
   card waits for the human. A fix that patches the same mechanism a third time is a `blocked`
   handoff, not a fourth patch.
@@ -98,7 +101,9 @@ Try it on the example: `cd examples/todo-app && node ../../bin/sdlc.mjs list`, t
 `sdlc board` writes a read-only `backlog/board.html`. `sdlc serve` serves it on 127.0.0.1 with a
 token printed in your terminal; there, dragging a card to another lane is your gate (approve a plan,
 accept a demo, mark done, send back with a reason), and a stuck card offers *another round*,
-*re-plan* or *park*. While a run is going, the board shows each agent's latest action on its card.
+*re-plan* or *park*. A card waiting at a human gate on an agent step shows the gate's label;
+opened, it shows the agent's handoff and the commits or evidence to read, with *Approve* and *Send
+back*. While a run is going, the board shows each agent's latest action on its card.
 Your moves that give the loop work (a plan approved, a story sent back, a story done) start a run in
 the background.
 
@@ -113,6 +118,10 @@ terminal, so no agent can open your gates.
 | `sdlc approve <id>` | Backlog → Ready (the plan), Demo → Accepted, Accepted → Done |
 | `sdlc approve <id> --reject "<why>"` | Send back: guidance in Refinement, a plan back to the planner, Ready → Backlog, In progress → Ready ("not yet"), Demo → In progress |
 | `sdlc unstick <id> retry\|replan\|park --reason "<guidance>"` | A story sent back too often, or blocked on a decision |
+
+With `humanGates` on, `approve <id>` also passes a card waiting at a human gate on an agent step
+(Review → Testing, Testing → Demo), and `--reject "<why>"` sends it back to In progress, counting
+toward the send-back limit.
 
 ## Configuration
 
@@ -134,12 +143,21 @@ terminal, so no agent can open your gates.
     { "agent": "security-lens", "paths": ["^src/auth/"] }
   ],
   "ownFiles": { "context-writer": ["features"], "reviewer": ["review-findings.jsonl"], "refiner": ["QUESTIONS.md"] },
+  "humanGates": {
+    "review>testing": { "label": "Human code review", "holdsSlot": true },
+    "testing>demo":   { "label": "Human testing",     "holdsSlot": true }
+  },
   "runner": { "name": "claude", "permissionMode": "auto" },
   "jira": { "enabled": true, "site": "https://your-site.atlassian.net", "project": "APP" }
 }
 ```
 
 `sdlc config [<key>]` prints the resolved value.
+
+`humanGates` is off by default (`{}`). Each key is an agent's edge to hold for a person: only
+`review>testing` and `testing>demo`, and anything else fails at load. `holdsSlot` (default `true`)
+says whether a card waiting there holds the one build slot; `jiraStatus` gives it a Jira status of
+its own. The example project turns both on.
 
 ## Jira Cloud
 

@@ -1,13 +1,15 @@
 // A fake Jira Cloud, just the REST API v3 endpoints the sync uses, on node:http. One project, epics
 // and stories, a four-status workflow where any status can reach any other, a changelog, comments,
-// issue links, and injectable 429s. `person*` helpers act as someone using Jira's UI would.
+// issue links, and injectable 429s; `extraStatuses` adds statuses (a dedicated "Human Review", say).
+// `person*` helpers act as someone using Jira's UI would.
 import { createServer } from "node:http";
 
 const STATUSES = ["To Do", "In Progress", "In Review", "Done"].map((name, i) => ({ id: String(i + 1), name }));
 const BOT = { accountId: "acct-sync", displayName: "Sync Bot" };
 export const PERSON = { accountId: "acct-person", displayName: "Pat Example" };
 
-export async function fakeJira({ project = "DEMO", pageSize = 50 } = {}) {
+export async function fakeJira({ project = "DEMO", pageSize = 50, extraStatuses = [] } = {}) {
+  const ALL = [...STATUSES, ...extraStatuses.map((name, i) => ({ id: String(STATUSES.length + i + 1), name }))];
   let clock = Date.parse("2026-12-01T00:00:00Z");
   const tick = () => new Date((clock += 1000)).toISOString().replace("Z", "+0000");
   const issues = new Map();
@@ -15,7 +17,7 @@ export async function fakeJira({ project = "DEMO", pageSize = 50 } = {}) {
   const failures = [];
   let n = 0;
 
-  const status = (name) => STATUSES.find((s) => s.name === name);
+  const status = (name) => ALL.find((s) => s.name === name);
   function newIssue(fields) {
     const key = `${project}-${++n}`;
     const issue = { id: String(10000 + n), key, changelog: [], comments: [], fields: {
@@ -83,7 +85,7 @@ export async function fakeJira({ project = "DEMO", pageSize = 50 } = {}) {
         if ((m = /^\/rest\/api\/3\/issue\/([^/]+)\/transitions$/.exec(p))) {
           const issue = issues.get(decodeURIComponent(m[1]));
           if (!issue) return send(404, { errorMessages: ["Issue does not exist"] });
-          const ts = STATUSES.filter((s) => s.name !== issue.fields.status.name).map((s) => ({ id: String(Number(s.id) * 10 + 1), name: s.name, to: s }));
+          const ts = ALL.filter((s) => s.name !== issue.fields.status.name).map((s) => ({ id: String(Number(s.id) * 10 + 1), name: s.name, to: s }));
           if (req.method === "GET") return send(200, { transitions: ts });
           const t = ts.find((x) => x.id === body.transition?.id);
           if (!t) return send(400, { errorMessages: ["Transition id is not valid"] });
@@ -117,7 +119,7 @@ export async function fakeJira({ project = "DEMO", pageSize = 50 } = {}) {
         }
         if (req.method === "GET" && (m = /^\/rest\/api\/3\/project\/([^/]+)\/statuses$/.exec(p))) {
           if (m[1] !== project) return send(404, { errorMessages: ["No project could be found"] });
-          return send(200, ["Epic", "Story"].map((name, i) => ({ id: String(i + 1), name, subtask: false, statuses: STATUSES })));
+          return send(200, ["Epic", "Story"].map((name, i) => ({ id: String(i + 1), name, subtask: false, statuses: ALL })));
         }
         if (req.method === "GET" && p === "/rest/api/3/field") return send(200, [{ id: "customfield_10016", name: "Story point estimate" }, { id: "customfield_10021", name: "Flagged" }]);
         if (req.method === "GET" && p === "/rest/api/3/issueLinkType") return send(200, { issueLinkTypes: [{ id: "1", name: "Blocks", inward: "is blocked by", outward: "blocks" }] });

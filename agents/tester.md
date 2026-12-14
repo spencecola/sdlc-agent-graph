@@ -38,6 +38,8 @@ Default to sending back unless every criterion is shown met:
   retry, an empty list.
 
 Then `sdlc handoff <id> --from tester --verdict forward|send_back` and
-`sdlc move <id> demo|in_progress --by tester --handoff <file>`.
+`sdlc move <id> demo|in_progress --by tester --handoff <file>`. If the CLI answers that the card
+waits for a human gate (a project can put one on Testing → Demo), your step is done: the human reads
+your evidence and passes the card or sends it back.
 
 Return the handoff's path, your verdict and a one-line summary.

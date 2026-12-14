@@ -58,6 +58,9 @@ Refinement ─▶ Backlog ─▶ Ready ─▶ In progress ─▶ Review ─▶ T
 - a demo asking for acceptance with no screenshot (`.png`/`.jpg` in the card's `demo/`); the board
   shows the first one on the card;
 - Done without a validated feature context file;
+- an agent's move on a card that waits at a human gate on an agent step (§5), and the reviewer's
+  or tester's forward move itself where the project gates it: that move is recorded and held for
+  the human instead;
 - a gate given anywhere but `approve` or the served board, unless the config opens the one other
   door: `jira.allowGates`, where a person's transition in Jira asks the same gate through the same
   checks ([`jira.md`](jira.md)). An agent's move made in Jira is refused and put back.
@@ -140,7 +143,57 @@ top of the last. A later story may build on an earlier one the human has not acc
 send the earlier one back, its fix lands on top of both. Review still sees every story before the
 human does.
 
-## 5. Feature context, written on acceptance
+## 5. Human gates on agent steps
+
+A project can put the human between two agent steps: after the review lead forwards a story to
+Testing, or after the tester forwards it to Demo.
+
+```json
+"humanGates": {
+  "review>testing": { "label": "Human code review", "holdsSlot": true },
+  "testing>demo":   { "label": "Human testing",     "holdsSlot": true }
+}
+```
+
+**Why.** The review rounds are where a story can run away. Each send-back is another implementer
+round, and each round's fixes are reviewed again; a human who sees every review before the next
+round starts can stop a story that is going in circles at round two. Without it, one story went
+eleven rounds before anyone looked. Gating Testing → Demo is the same for verification: the human
+reads the tester's evidence before the demo is built from it.
+
+**How it works.** When the agent that owns a gated edge makes that move, `sdlc move` records its
+handoff as usual, leaves the card where it is, and sets `needs: human:<from>><to>` (for example
+`human:review>testing`). The move succeeds and says the card waits for the gate's label, so the
+agent's step is done and the orchestrator stops on the card with *waits for Human code review*;
+it does not run the agent again. Then the human, through the same doors as every other gate:
+
+- **passes it**: `sdlc approve <id>`, the card's *Approve* on the served board, or a drag to the
+  held move's lane. The card makes the held move (to Testing or Demo) with the human's handoff,
+  `needs` is cleared, and a run starts;
+- **sends it back**: `sdlc approve <id> --reject "<why>"`, *Send back* on the board, or a drag to
+  In progress. A reason is required. The card goes to In progress with the human's `send_back`
+  handoff, and it counts toward `maxSendBacks` exactly as the agent's send-back would: at the limit,
+  the card stays where it is and is flagged for the human to unstick (retry, re-plan or park).
+
+Only an agent's forward move out of a state that agent can also send back from can be gated, so the
+human's send-back follows the agent's own: in this graph, `review>testing` and `testing>demo`. Any
+other key fails when the config loads, and so does an unknown setting. Send-backs are never gated.
+No agent can pass the gate: `approve` and `serve` need an interactive terminal, and every agent move
+on a waiting card is refused.
+
+On the served board the card carries a chip with the gate's label, and is in *Only what needs me*.
+Opened, it shows the agent's latest handoff, and what to read: for code review, the story's commits
+since the one that moved it to In progress (and this round's, after a send-back); for testing, the
+tester's evidence.
+
+**`holdsSlot`** (default `true`): a card waiting at the gate holds the one build slot, like a story
+sent back too often, so no new story starts while it waits. With `false` it waits like a story in
+Demo, and the next Ready story builds meanwhile. Holding is slower, but a send-back's fixes then land
+directly on that story's own code. Not holding keeps the loop busy, but the next story is built on
+top of code the human has not passed; a send-back's fix then lands on the loop branch after another
+story's commits, and the two are mixed in the history the human reviews and merges.
+
+## 6. Feature context, written on acceptance
 
 When a story is accepted, `context-writer` writes or extends `features/<feature id>-<slug>.md`, and
 the index `features/README.md` maps paths and topics to those files. Point your agent instructions
@@ -148,7 +201,7 @@ file (CLAUDE.md, AGENTS.md) there, so any agent reads it before working in a pat
 A context file says what was built and how it fits together, cites code and tests, and links the
 project's docs rather than restating them. `validate` checks every cited path exists.
 
-## 6. Running it
+## 7. Running it
 
 ```sh
 npx sdlc list                           # the board, in the terminal
@@ -165,7 +218,7 @@ SDLC_ROOT=$PWD node_modules/sdlc-agent-graph/scripts/sdlc-loop.sh   # one run, h
 exists with its dependencies installed, and two or three runs have been watched. Install the
 schedule by hand, not from an agent.
 
-## 7. Known constraints
+## 8. Known constraints
 
 - **The loop shares your machine.** Test suites that race on a shared local database flake when
   you and the loop run them at once.
@@ -179,6 +232,7 @@ Each rule above was added after the loop did the wrong thing without it.
 
 | Rule | What happened first |
 |---|---|
+| A project can put a human gate on Review → Testing and Testing → Demo (`humanGates`) | A story went eleven review rounds before anyone looked at it |
 | A story sent back for a new plan takes the first refine slot | A re-plan the human was waiting on queued behind two new features being challenged |
 | Review sends back only for what the story promised; gaps become follow-up stories | Reviewers kept finding real but unpromised edge cases; each fix added code, and the next review found the edges of that code |
 | Findings mostly in the last round's fixes go to the human, not another round; reviewers describe failures, not fixes | A story went nine review rounds, each finding caused by the previous fix, with reviewers designing the patches |

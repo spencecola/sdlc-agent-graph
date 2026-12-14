@@ -171,9 +171,17 @@ export const isOwnComment = (body) => adfToText(body).trim().startsWith(MARK);
 export const stateLabel = (state, prefix = "sdlc:") => `${prefix}${state}`;
 export const labelSafe = (s) => String(s).trim().replace(/\s+/g, "-");
 
-/** The labels the sync owns on a work item: the state label, and area labels when areas are labels. */
-export function managedLabels(meta, jira) {
+/** The label of a card waiting at a human gate on an agent's step: `sdlc:needs-human-code-review`. */
+export const needsLabel = (gateLabel, prefix = "sdlc:") =>
+  `${prefix}needs-${String(gateLabel).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "")}`;
+
+/**
+ * The labels the sync owns on a work item: the state label, a waiting human gate's label (`gate`, from
+ * core's heldAt), and area labels when areas are labels.
+ */
+export function managedLabels(meta, jira, gate = null) {
   const out = [stateLabel(meta.state, jira.stateLabelPrefix)];
+  if (gate) out.push(needsLabel(gate.label, jira.stateLabelPrefix));
   if (jira.areas !== "components") out.push(...(meta.areas ?? []).map((a) => labelSafe(`${jira.areaLabelPrefix}${a}`)));
   return [...new Set(out)].sort();
 }
@@ -205,9 +213,18 @@ export function priorityNumber(name, jira) {
 
 export const sizePoints = (size, jira) => (size && jira.points[size] !== undefined ? jira.points[size] : null);
 
-/** The human's gates that a person can give in Jira by status, and the ones only a label can give. */
-export function gateRoutes(edges, jira) {
+/**
+ * The human's gates that a person can give in Jira by status, and the ones only a label can give. A
+ * human gate on an agent's step (`humanGates`) can be given by status when its waiting card has a
+ * status of its own (`jiraStatus`) or its two states have different ones.
+ */
+export function gateRoutes(edges, jira, humanGates = {}) {
   const out = { byStatus: [], byLabel: [] };
+  for (const [k, g] of Object.entries(humanGates)) {
+    const [from, to] = k.split(">");
+    const waiting = g.jiraStatus || jira.statuses[from];
+    (sameName(waiting, jira.statuses[to]) ? out.byLabel : out.byStatus).push(`${from} → ${to} (${g.label})`);
+  }
   for (const [k, e] of Object.entries(edges)) {
     if (!e.human) continue;
     const [from, to] = k.split(">");

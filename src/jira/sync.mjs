@@ -22,12 +22,13 @@ import { EDGES, STATES, SYNC_ROLE, SdlcError } from "../core.mjs";
 import { JiraError } from "./client.mjs";
 import {
   cardDescription, descriptionAdf, descriptionKey, bodyFromDescription, gateRoutes, handoffAdf, hash, isOwnComment, labelState,
-  managedLabels, mergeLabels, noteAdf, ownLabels, priorityName, priorityNumber, readDescription, sameName, sizePoints, statesFor,
+  managedLabels, mergeLabels, needsLabel, noteAdf, ownLabels, priorityName, priorityNumber, readDescription, sameName, sizePoints, statesFor,
   statusFor, withDescription, adfToText,
 } from "./map.mjs";
 
-// The human's moves that give the loop work (as in core): a send-back to In progress, a plan approved, a story done.
-const STARTS_RUN = ["in_progress", "ready", "done"];
+// The human's moves that give the loop work (as in core): a send-back to In progress, a plan approved, a
+// story done, a human gate on an agent's step passed.
+const STARTS_RUN = ["in_progress", "ready", "done", "testing", "demo"];
 const toMs = (s) => Date.parse(String(s ?? "").replace(/([+-]\d\d)(\d\d)$/, "$1:$2"));
 const cardHash = (c) => { const { updated, ...meta } = c.meta; return hash({ meta, body: c.body }); };
 
@@ -150,6 +151,8 @@ export async function syncOnce({ project: p, client, log = () => {}, startRun = 
     // A feature with stories shows as its least advanced story, as on the board; its gates are its stories'.
     const shown = () => { const d = p.cardData(id); return { state: d.display_state, leaf: d.leaf }; };
     let view = shown();
+    // A card waiting at a human gate on an agent's step may have a Jira status of its own.
+    const statusOf = () => p.heldAt(c)?.jiraStatus || statusFor(view.state, J);
     let st = S.cards[id];
     if (!st || st.key !== key) st = S.cards[id] = { key };
     st.base ??= {};
@@ -165,7 +168,7 @@ export async function syncOnce({ project: p, client, log = () => {}, startRun = 
       const status = issue.fields.status?.name;
       const lstate = labelState(issue.fields.labels, J);
       const repoMoved = st.state !== undefined && st.state !== view.state;
-      const statusMoved = st.status !== undefined && !sameName(status, st.status) && !sameName(status, statusFor(view.state, J));
+      const statusMoved = st.status !== undefined && !sameName(status, st.status) && !sameName(status, statusOf());
       const labelMoved = st.label !== undefined && !!lstate && lstate !== st.label && lstate !== view.state;
       if (statusMoved || labelMoved) {
         const asked = statusMoved ? `"${status}"` : `the label ${J.stateLabelPrefix}${lstate}`;
@@ -178,7 +181,7 @@ export async function syncOnce({ project: p, client, log = () => {}, startRun = 
           view = shown();
         }
       }
-      const want = statusFor(view.state, J);
+      const want = statusOf();
       if (!sameName(issue.fields.status?.name, want)) {
         const t = (await client.transitions(key)).find((t) => sameName(t.to?.name, want));
         if (!t) say("problems", `${key}: the workflow has no transition from "${issue.fields.status?.name}" to "${want}" (${view.state})`);
@@ -210,7 +213,7 @@ export async function syncOnce({ project: p, client, log = () => {}, startRun = 
         pull: () => { c.body = withDescription(c.body, jd); },
         push: () => { out.description = descriptionAdf(cardDescription(c.body), J); } });
 
-      const labels = managedLabels({ ...c.meta, state: view.state }, J);
+      const labels = managedLabels({ ...c.meta, state: view.state }, J, p.heldAt(c));
       if (hash(ownLabels(issue.fields.labels, J)) !== hash(labels)) out.labels = mergeLabels(issue.fields.labels, labels, J);
       if (J.areas === "components") {
         const have = (issue.fields.components ?? []).map((x) => x.name).sort();
@@ -251,7 +254,7 @@ export async function syncOnce({ project: p, client, log = () => {}, startRun = 
     }
     const flag = flagged(c) ? question(c) : null;
     if (flag && st.flag !== hash(flag)) {
-      await note(key, `${id} waits on ${flag.who}.`, flag.text);
+      await note(key, flag.line ?? `${id} waits on ${flag.who}.`, flag.text);
       st.flag = hash(flag);
       wrote = true;
     } else if (!flag && st.flag) st.flag = null;
@@ -342,6 +345,15 @@ export async function syncOnce({ project: p, client, log = () => {}, startRun = 
   }
 
   function question(c) {
+    const g = p.heldAt(c);
+    if (g) {
+      const h = [...c.handoffs].reverse().find((x) => x.from !== HUMAN);
+      const how = J.allowGates
+        ? `To pass it, move this work item to "${statusFor(g.to, J)}"${sameName(g.jiraStatus || statusFor(g.from, J), statusFor(g.to, J)) ? ` (or replace its label with ${J.stateLabelPrefix}${g.to})` : ""}; to send it back, comment why and move it to "${statusFor("in_progress", J)}".`
+        : `Pass it or send it back with ${p.config.cli} approve ${c.meta.id} [--reject "<why>"], or the served board (gates from Jira are off).`;
+      return { line: `${c.meta.id} waits for ${g.label} (${needsLabel(g.label, J.stateLabelPrefix)}): ${g.from} → ${g.to} is held for a person.`,
+        text: `${h ? `${h.file} (${h.from}, ${h.verdict}): ${h.summary}` : ""}\n\n${how}`, who: g.label };
+    }
     if (c.meta.waiting_on.length) return { who: c.meta.waiting_on.join(", "), text: c.handoffs.at(-1)?.summary ?? "" };
     const last = c.handoffs.at(-1);
     return { who: p.config.human.name, text: last ? `${last.file} (${last.from}, ${last.verdict}): ${last.summary}` : `needs: ${HUMAN}` };
@@ -387,7 +399,16 @@ export async function checkSetup({ config, client }) {
   if (links && !links.some((l) => sameName(l.name, J.linkType))) missing.push(`link type "${J.linkType}" does not exist (has: ${links.map((l) => l.name).join(", ")})`);
   const prios = await tryGet("priorities", () => client.priorities());
   if (prios) for (const n of J.priorities) if (!prios.some((x) => sameName(x.name, n))) missing.push(`priority "${n}" does not exist`);
-  const routes = gateRoutes(EDGES, J);
+  const gates = config.humanGates ?? {};
+  for (const [edge, g] of Object.entries(gates)) {
+    if (!g.jiraStatus || !types) continue;
+    for (const t of types.filter((x) => Object.values(J.issueTypes).some((n) => sameName(n, x.name)))) {
+      const has = (t.statuses ?? []).some((s) => sameName(s.name, g.jiraStatus));
+      if (has) lines.push(`human gate ${edge} (${g.label}): status "${g.jiraStatus}" is in the ${t.name} workflow`);
+      else missing.push(`status "${g.jiraStatus}" (for the human gate ${edge}, ${g.label}) is not in the ${t.name} workflow`);
+    }
+  }
+  const routes = gateRoutes(EDGES, J, gates);
   lines.push(`gates from Jira are ${J.allowGates ? "ON: a person's transition counts as the human's approval" : "off (jira.allowGates)"}`);
   if (routes.byStatus.length) lines.push(`gates a status change can give: ${routes.byStatus.join(", ")}`);
   if (routes.byLabel.length) lines.push(`gates only the label ${J.stateLabelPrefix}<state> can give (their states share a status): ${routes.byLabel.join(", ")}`);

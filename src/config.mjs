@@ -50,6 +50,10 @@ export const DEFAULTS = {
   // Extra paths each non-code role may commit besides its card. null = derived from the files above.
   ownFiles: null,
   demo: { requireScreenshot: true },
+  // Human gates on agent steps (docs/loop.md): edge → { label, holdsSlot, jiraStatus }. When the agent
+  // that owns the edge makes the move, the card stays and waits for the human to pass it or send it
+  // back. Only review>testing and testing>demo can be gated. Off by default.
+  humanGates: {},
   // Review lenses: an agent name, and the path patterns (regular expressions over a card's `areas`)
   // that call it. No `paths` means every story gets it.
   reviewers: [{ agent: "code-reviewer" }],

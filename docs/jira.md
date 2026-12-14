@@ -119,6 +119,7 @@ own status is one more gate a person can give by moving the work item.
 | `areas` | labels `area:<path>` (spaces become `-`), or components with `areas: "components"` (they must exist) |
 | `after: [F-001.1]` | an issue link of `linkType` ("Blocks"): F-001.1's work item blocks this one |
 | each handoff `handoffs/NN-<role>.md` | one comment, posted once: a `[sdlc]` first line naming the card, file, role and verdict, then each section as a heading |
+| waiting at a human gate on an agent step (`humanGates`, [`loop.md`](loop.md) §5) | the label `sdlc:needs-<the gate's label as a slug>` (e.g. `sdlc:needs-human-code-review`), the Flagged field, one `[sdlc]` comment naming the gate and summarising the agent's handoff, and the gate's own status if it has one (`jiraStatus`) |
 | waiting on the human (flagged, blocked, sent back too often, challenged too often) or `waiting_on` someone | the Flagged field (`fields.flagged`, if set), and a `[sdlc]` comment with the question, posted once per question |
 
 Labels the sync does not manage (anything not starting `sdlc:` or `area:`) are left alone.
@@ -189,6 +190,31 @@ such check. Turn it on only for a project whose transition permissions you would
 approval. The loop removes `JIRA_EMAIL` and `JIRA_API_TOKEN` (or the names you configured) from
 every agent step's environment, but an agent with other Jira credentials, or a person with a Jira
 account the loop's agents can use, can still transition work items.
+
+### Human gates on agent steps
+
+A card waiting at a human gate on an agent step ([`loop.md`](loop.md) §5) is labelled
+`sdlc:needs-<slug of the gate's label>`, flagged, and gets one `[sdlc]` comment naming the gate,
+summarising the agent's latest handoff, and saying how to pass it. With `jira.allowGates` on, a
+person gives that gate as they give the others:
+
+- **pass it** by moving the work item to the status of the held move's state, or, where the two
+  states share a status (Review and Testing are both *In Review* in the default map), by replacing
+  the label `sdlc:review` with `sdlc:testing`;
+- **send it back** by commenting why and moving it to the In progress status, as for any send-back.
+  It counts toward the send-back limit.
+
+A gate can have a status of its own, so a waiting card is visible on the Jira board and passing it
+is a plain transition:
+
+```json
+"humanGates": { "review>testing": { "label": "Human code review", "jiraStatus": "Human Review" } }
+```
+
+The card is then moved to *Human Review* while it waits, and moving it to *In Review* passes the gate.
+`sdlc jira check` reports whether each `jiraStatus` exists in the project's workflows, and lists
+which human gates a status change can give and which only a label can. With `allowGates` off, the
+move is refused and put back like any other gate.
 
 Unsticking a story (retry, re-plan, park) is not offered from Jira; it needs `sdlc unstick` or the
 served board.

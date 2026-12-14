@@ -8,6 +8,10 @@
     { "agent": "code-reviewer" },
     { "agent": "security-lens", "paths": ["^src/api/"] }
   ],
+  "humanGates": {
+    "review>testing": { "label": "Human code review", "holdsSlot": true },
+    "testing>demo": { "label": "Human testing", "holdsSlot": true }
+  },
   "loop": { "branch": "sdlc/loop", "worktree": ".sdlc/worktrees/loop", "mainBranch": "main", "install": "" },
   "jira": {
     "enabled": false,

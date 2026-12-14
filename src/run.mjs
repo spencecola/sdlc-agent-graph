@@ -161,6 +161,8 @@ export async function runOnce({ today = new Date().toISOString().slice(0, 10), d
     for (let i = 0; started && i < 10; i++) {
       const card = safely(`${id}: could not read the card`, () => p.cardData(id));
       if (!card) break;
+      // A human gate on an agent's step: the agent moved, and the card waits for the human in its state.
+      if (card.gate) { note(`${id} waits for ${card.gate.label} (${card.gate.from} → ${card.gate.to}): ${c.cli} approve ${id} [--reject "<why>"], or the board`); break; }
       if (card.needs === c.human.role) { note(`${id}: flagged for ${human} (${card.blocked ? "blocked on a decision" : "sent back too often"})`); break; }
       const key = `${card.state}:${card.handoffs.length}`;
       if (key === prev) { note(`${id}: the last step did not move the card; stopping`); break; }

@@ -57,8 +57,50 @@ export const UNSTICK = {
 };
 
 // The human's moves that give the loop work: a send-back to In progress, a plan approved to Ready, a
-// story done (which frees the one build slot).
-const STARTS_RUN = ["in_progress", "ready", "done"];
+// story done (which frees the one build slot), and a human gate on an agent's step passed (Testing or
+// Demo, where the next agent takes it on).
+const STARTS_RUN = ["in_progress", "ready", "done", "testing", "demo"];
+
+/**
+ * Human gates on agent steps (config `humanGates`, docs/loop.md "Human gates on agent steps"). Only
+ * an agent's forward move out of a state the agent can also send back from can be gated: the human's
+ * send-back then follows the agent's own send-back edge, and counts like it. In the stock graph that
+ * is the reviewer's Review → Testing and the tester's Testing → Demo.
+ */
+export const GATEABLE = Object.keys(EDGES).filter((k) => {
+  const [from, to] = k.split(">");
+  const e = EDGES[k];
+  return e.by && !e.human && !e.sendBack && STATES.indexOf(to) > STATES.indexOf(from)
+    && Object.entries(EDGES).some(([k2, e2]) => k2.startsWith(`${from}>`) && e2.sendBack && !e2.human && e2.by === e.by);
+});
+const GATE_LABELS = { "review>testing": "Human code review", "testing>demo": "Human testing" };
+/** The `needs` value of a card waiting on the human gate of `edge`. */
+export const GATE_NEEDS = "human:";
+
+/** The config's `humanGates`, checked and filled in; a key or value it cannot use is refused at load. */
+export function humanGatesOf(raw) {
+  if (raw === undefined || raw === null) return {};
+  const bad = (msg) => { throw new SdlcError(`humanGates: ${msg}`); };
+  if (typeof raw !== "object" || Array.isArray(raw)) bad("must be an object of edge → { label, holdsSlot, jiraStatus }");
+  const allowed = GATEABLE.join(", ");
+  const out = {};
+  for (const [key, v] of Object.entries(raw)) {
+    const e = EDGES[key];
+    if (!e) bad(`"${key}" is not an edge of the graph (an edge is from>to, e.g. review>testing); gateable: ${allowed}`);
+    if (e.human) bad(`"${key}" is already the human's gate`);
+    if (e.sendBack) bad(`"${key}" is a send-back; send-backs are never gated`);
+    if (!GATEABLE.includes(key)) bad(`"${key}" belongs to ${e.by}, but only an agent's forward move with a send-back beside it can be gated: ${allowed}`);
+    if (v === true) { out[key] = { label: GATE_LABELS[key] ?? `Human gate ${key}`, holdsSlot: true }; continue; }
+    if (!v || typeof v !== "object" || Array.isArray(v)) bad(`"${key}" must be { label, holdsSlot, jiraStatus }`);
+    for (const k of Object.keys(v)) if (!["label", "holdsSlot", "jiraStatus"].includes(k)) bad(`"${key}" has an unknown setting ${k} (label, holdsSlot, jiraStatus)`);
+    if (v.label !== undefined && !(typeof v.label === "string" && v.label.trim())) bad(`"${key}".label must be a non-empty string`);
+    if (v.holdsSlot !== undefined && typeof v.holdsSlot !== "boolean") bad(`"${key}".holdsSlot must be true or false`);
+    if (v.jiraStatus !== undefined && !(typeof v.jiraStatus === "string" && v.jiraStatus.trim())) bad(`"${key}".jiraStatus must be a status name`);
+    out[key] = { label: (v.label ?? GATE_LABELS[key] ?? `Human gate ${key}`).trim(), holdsSlot: v.holdsSlot ?? true,
+      ...(v.jiraStatus ? { jiraStatus: v.jiraStatus.trim() } : {}) };
+  }
+  return out;
+}
 
 const today = () => new Date().toISOString().slice(0, 10);
 
@@ -116,6 +158,8 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 export function project(root = findRoot(), { home, config: overrides } = {}) {
   root = resolve(root);
   const config = loadConfig(root, overrides);
+  config.humanGates = humanGatesOf(config.humanGates);
+  const HUMAN_GATES = config.humanGates;
   const HUMAN = config.human.role;
   const NAME = config.human.name;
   const HUMANS = possessive(NAME);
@@ -231,7 +275,8 @@ export function project(root = findRoot(), { home, config: overrides } = {}) {
       if (!here.length) continue;
       lines.push(`\n${s.toUpperCase().replace("_", " ")}`);
       for (const c of here.sort((a, b) => (a.meta.priority || 99) - (b.meta.priority || 99))) {
-        const flags = [c.meta.needs && `needs ${c.meta.needs}`, c.meta.waiting_on.length && `waits on ${c.meta.waiting_on.join(", ")}`]
+        const g = heldAt(c);
+        const flags = [g ? `waits for ${g.label}` : c.meta.needs && `needs ${c.meta.needs}`, c.meta.waiting_on.length && `waits on ${c.meta.waiting_on.join(", ")}`]
           .filter(Boolean).join(" · ");
         lines.push(`  ${c.meta.id.padEnd(8)} ${c.meta.priority ? `P${c.meta.priority}` : "  "}  ${c.meta.title}${flags ? `  (${flags})` : ""}`);
       }
@@ -243,7 +288,7 @@ export function project(root = findRoot(), { home, config: overrides } = {}) {
   function cardData(id) {
     const cards = loadCards();
     const c = byId(cards, id);
-    return { ...c.meta, needs: c.meta.needs || (blocked(c) ? HUMAN : ""), blocked: blocked(c),
+    return { ...c.meta, needs: c.meta.needs || (blocked(c) ? HUMAN : ""), blocked: blocked(c), gate: heldAt(c),
       display_state: displayState(cards, c), leaf: isLeaf(cards, c),
       folder: relative(HOME, c.dir), criteria: criteria(c.body), stories: children(cards, id).map((k) => k.meta.id),
       handoffs: c.handoffs.map(({ file, from, verdict, at, summary }) => ({ file, from, verdict, at, summary })) };
@@ -310,6 +355,20 @@ export function project(root = findRoot(), { home, config: overrides } = {}) {
     && ["implementer", "reviewer", "tester"].includes(c.handoffs.at(-1)?.from) && c.handoffs.at(-1)?.verdict === "blocked";
   const waitsOnHuman = (c) => c.meta.needs === HUMAN || blocked(c);
 
+  /**
+   * The human gate on an agent's step a card waits at, if any: the agent made its move, and the card
+   * stays in its state with `needs: human:<from>><to>` until the human passes it or sends it back.
+   */
+  function heldAt(c) {
+    const m = /^human:([a-z_]+)>([a-z_]+)$/.exec(String(c.meta.needs ?? ""));
+    if (!m || m[1] !== c.meta.state) return null;
+    const edge = `${m[1]}>${m[2]}`;
+    const g = HUMAN_GATES[edge] ?? { label: GATE_LABELS[edge] ?? `Human gate ${edge}`, holdsSlot: true };
+    return { edge, from: m[1], to: m[2], ...g };
+  }
+  // A card waiting at a human gate that does not hold the slot is out of the build, like one in Demo.
+  const holdsSlot = (c) => { const g = heldAt(c); return !g || g.holdsSlot; };
+
   // The stories a card builds on (`after`) that the human has not accepted yet: until they have,
   // that code may still change, so the card is planned but not built.
   const unmet = (cards, c) => c.meta.after.filter((a) => !["accepted", "done"].includes(cards.find((k) => k.meta.id === a)?.meta.state));
@@ -327,18 +386,26 @@ export function project(root = findRoot(), { home, config: overrides } = {}) {
     if (accepted) out.context = { id: accepted.meta.id, feature: accepted.meta.parent || accepted.meta.id };
 
     // Furthest along first: a story the human sent back while another was building finishes after it.
-    const flight = leaves.filter((c) => BUILDING.includes(c.meta.state)).sort((a, b) => rank(b.meta.state) - rank(a.meta.state) || byPriority(a, b));
-    const building = flight.find((c) => !waitsOnHuman(c) && !unmet(cards, c).length);
+    const flight = leaves.filter((c) => BUILDING.includes(c.meta.state) && holdsSlot(c)).sort((a, b) => rank(b.meta.state) - rank(a.meta.state) || byPriority(a, b));
+    const building = flight.find((c) => !waitsOnHuman(c) && !heldAt(c) && !unmet(cards, c).length);
     const early = flight.filter((c) => unmet(cards, c).length);
+    const gated = flight.filter(heldAt);
+    const stuckHere = flight.filter((c) => !heldAt(c));
     if (building) out.build = { id: building.meta.id, state: building.meta.state };
     else if (early.length) out.note = early.map((c) => `${c.meta.id} started before ${unmet(cards, c).join(", ")} was accepted`).join("; ")
       + `: ${NAME} sends it back to Ready (the board, or ${CLI} approve <id> --reject); no new story starts until then`;
-    else if (flight.length) out.note = `${flight.map((c) => c.meta.id).join(", ")} waits for ${NAME}: sent back too often, or blocked on a decision; no new story starts until it is unstuck (${CLI} unstick <id> retry|replan|park --reason "...", or the board)`;
+    else if (flight.length) out.note = [
+      gated.length && `${gated.map((c) => `${c.meta.id} waits for ${heldAt(c).label}`).join(", ")}: ${NAME} passes it or sends it back (${CLI} approve <id> [--reject "<why>"], or the board); no new story starts until then`,
+      stuckHere.length && `${stuckHere.map((c) => c.meta.id).join(", ")} waits for ${NAME}: sent back too often, or blocked on a decision; no new story starts until it is unstuck (${CLI} unstick <id> retry|replan|park --reason "...", or the board)`,
+    ].filter(Boolean).join("; ");
     else {
       // A Ready story whose stories it builds on are not accepted yet waits; the next one starts.
       const ready = leaves.filter((c) => c.meta.state === "ready" && !unmet(cards, c).length).sort(byPriority)[0];
       if (ready) out.build = { id: ready.meta.id, state: "ready" };
     }
+    // Waits at a human gate that does not hold the slot: said, so a run's report shows it.
+    const aside = leaves.filter((c) => BUILDING.includes(c.meta.state) && !holdsSlot(c));
+    if (aside.length) out.note = [out.note, `${aside.map((c) => `${c.meta.id} waits for ${heldAt(c).label}`).join(", ")} (not holding the build slot)`].filter(Boolean).join("; ");
 
     const challenge = cards.filter((c) => c.meta.state === "refinement" && !stuck(c) && last(c)?.from === "refiner" && last(c)?.verdict === "forward");
     const plan = leaves.filter((c) => c.meta.state === "backlog" && prio(c) && !c.meta.waiting_on.length && !c.meta.needs);
@@ -385,13 +452,15 @@ export function project(root = findRoot(), { home, config: overrides } = {}) {
     return h;
   }
 
-  function move(id, to, { by, handoff } = {}, human = false) {
+  function move(id, to, { by, handoff, countSendBack = false } = {}, human = false) {
     const cards = loadCards();
     const c = byId(cards, id);
     const from = c.meta.state;
     const edge = EDGES[`${from}>${to}`];
     if (!edge) fail(`${from} → ${to} is not an edge of the graph`);
     if (edge.human && !human) fail(`${from} → ${to} is ${HUMANS} gate: ${CLI} approve ${id}`);
+    const held = heldAt(c);
+    if (held && !human) fail(`${id} waits for ${held.label} (${held.from} → ${held.to}); only ${NAME} passes it or sends it back: ${CLI} approve ${id} [--reject "<why>"]`);
     if (!human) {
       if (by !== edge.by) fail(`${from} → ${to} belongs to ${edge.by}, not ${by}`);
       checkHandoff(c, by, handoff, edge.sendBack);
@@ -409,14 +478,27 @@ export function project(root = findRoot(), { home, config: overrides } = {}) {
       }
       if (since.some((f) => !f.startsWith(`${config.backlogDir}/`))) fail("gates passed on an older commit; run them again");
     }
+    // A human gate on this agent's step: the agent's handoff is recorded, and the card waits for the
+    // human in its state. The step succeeded; the next move is the human's.
+    const gate = !human && HUMAN_GATES[`${from}>${to}`];
+    if (gate) {
+      c.meta.needs = `${GATE_NEEDS}${from}>${to}`;
+      save(c);
+      commit(id, by, `${from} → ${to} waits for ${gate.label}`);
+      return `${id}: waits for ${gate.label} before ${from} → ${to}; ${NAME} passes it or sends it back (${CLI} approve ${id} [--reject "<why>"], or the board)`;
+    }
     if (edge.sendBack) {
       c.meta.attempts = (Number(c.meta.attempts) || 0) + 1;
-      if (!human && c.meta.attempts > MAX_SEND_BACKS) {
+      if ((!human || countSendBack) && c.meta.attempts > MAX_SEND_BACKS) {
         c.meta.attempts -= 1;
         c.meta.needs = HUMAN;
         save(c);
-        commit(id, by, `sent back ${MAX_SEND_BACKS} times already; waits for ${NAME}`);
-        fail(`${id} has been sent back ${MAX_SEND_BACKS} times; flagged for ${NAME} instead`, 3);
+        commit(id, by ?? HUMAN, `sent back ${MAX_SEND_BACKS} times already; waits for ${NAME}`);
+        const msg = `${id} has been sent back ${MAX_SEND_BACKS} times; flagged for ${NAME} instead`;
+        // The human's own send-back at a gate is not refused: it is recorded, and the card waits on
+        // them to unstick it, as an agent's third send-back does.
+        if (countSendBack) return `${msg}: unstick it (${CLI} unstick ${id} retry|replan|park --reason "...", or the board)`;
+        fail(msg, 3);
       }
     }
     if (to === "done" && !(c.meta.feature_context && existsSync(join(HOME, c.meta.feature_context)))) fail("done needs the feature context file");
@@ -435,7 +517,7 @@ export function project(root = findRoot(), { home, config: overrides } = {}) {
   function start(id) {
     const cards = loadCards();
     const c = byId(cards, id);
-    const busy = cards.filter((k) => k !== c && isLeaf(cards, k) && BUILDING.includes(k.meta.state));
+    const busy = cards.filter((k) => k !== c && isLeaf(cards, k) && BUILDING.includes(k.meta.state) && holdsSlot(k));
     if (busy.length) fail(`${busy.map((k) => k.meta.id).join(", ")} already being built`);
     if (!isLeaf(cards, c)) fail(`${id} has stories; start one of them`);
     if (unmet(cards, c).length) fail(`${id} builds on ${unmet(cards, c).join(", ")}, not accepted yet`);
@@ -503,6 +585,8 @@ export function project(root = findRoot(), { home, config: overrides } = {}) {
   /** Where the human's approval or send-back takes a card from its state, or a refusal saying why not. */
   function gateTarget(c, reject) {
     if (reject !== undefined && !String(reject).trim()) fail("a send-back needs a reason");
+    const held = heldAt(c);
+    if (held) return reject ? "in_progress" : held.to;
     const s = c.meta.state;
     const to = reject
       ? { refinement: "refinement", backlog: "backlog", ready: "backlog", in_progress: "ready", demo: "in_progress" }[s]
@@ -534,9 +618,20 @@ export function project(root = findRoot(), { home, config: overrides } = {}) {
     const c = byId(loadCards(), id);
     const s = c.meta.state;
     const to = gateTarget(c, reject);
+    const held = heldAt(c);
     const path = newHandoff(id, HUMAN, reject ? "send_back" : "forward");
     writeFileSync(path, readFileSync(path, "utf8").replace("## Summary\n",
-      `## Summary\n${reject ? `Sent back: ${reject}` : `Approved: ${s} → ${to}.`} (From ${via}.)\n`));
+      `## Summary\n${reject ? `Sent back: ${reject}` : `Approved: ${s} → ${to}.`} (From ${via}${held ? `, at ${held.label}` : ""}.)\n`));
+    // A human gate on an agent's step: the held move, or a send-back that counts like the agent's.
+    if (held) {
+      if (!reject) {
+        const fresh = byId(loadCards(), id);
+        fresh.meta.approvals = [...fresh.meta.approvals, `${to} ${today()}`];
+        save(fresh);
+      }
+      const out = move(id, to, { by: HUMAN, handoff: path, countSendBack: !!reject }, true);
+      return /flagged/.test(out) ? out : `${id}: ${s} → ${to} (${held.label})`;
+    }
     if (reject && s === "refinement") {
       commit(id, HUMAN, `guidance for the refiner: ${reject}`);
       return `${id}: back to the refiner with your guidance; the challenge count starts again`;
@@ -578,7 +673,10 @@ export function project(root = findRoot(), { home, config: overrides } = {}) {
     if (from === to) fail(`${id} is in ${to} already`);
     const edge = EDGES[`${from}>${to}`];
     if (!edge) fail(`${from} → ${to} is not an edge of the graph`);
-    if (!edge.human) fail(`${from} → ${to} belongs to ${edge.by}, not a person in ${source}`);
+    const held = heldAt(c);
+    // A card waiting at a human gate on an agent's step: passing it, or sending it back, is the human's.
+    const atGate = held && (to === held.to || to === "in_progress");
+    if (!edge.human && !atGate) fail(`${from} → ${to} belongs to ${edge.by}, not a person in ${source}`);
     if (config.jira?.allowGates !== true) fail(`${from} → ${to} is ${HUMANS} gate, and gates from ${source} are off (jira.allowGates)`);
     const reject = rank(to) < rank(from) ? String(reason ?? "") : undefined;
     if (gateTarget(c, reject) !== to) fail(`${from} → ${to} is not ${HUMANS} gate from ${from}`);
@@ -586,7 +684,7 @@ export function project(root = findRoot(), { home, config: overrides } = {}) {
   }
 
   /** Whether a card waits on the human: flagged, blocked, or challenged too often. */
-  const needsHuman = (c) => waitsOnHuman(c) || stuck(c);
+  const needsHuman = (c) => waitsOnHuman(c) || stuck(c) || !!heldAt(c);
 
   // Another round is allowed once per approved plan: a story stuck again after one is a plan problem.
   const retried = (c) => {
@@ -635,13 +733,32 @@ export function project(root = findRoot(), { home, config: overrides } = {}) {
       generated: new Date().toISOString(), states: STATES, next: next(cards), problems: validate(cards),
       config: { human: { role: HUMAN, name: NAME }, cli: CLI, title: config.title, loopBranch: LOOP_BRANCH, backlogDir: config.backlogDir },
       cards: cards.map((c) => ({
-        ...c.meta, needs: c.meta.needs || (stuck(c) || blocked(c) ? HUMAN : ""), blocked: blocked(c), display_state: displayState(cards, c), leaf: isLeaf(cards, c),
+        ...c.meta, needs: c.meta.needs || (stuck(c) || blocked(c) ? HUMAN : ""), blocked: blocked(c), gate: gateView(c), display_state: displayState(cards, c), leaf: isLeaf(cards, c),
         why: section(c.body, "Why").split("\n\n")[0], criteria: criteria(c.body),
         stories: children(cards, c.meta.id).map((k) => k.meta.id), demo: existsSync(join(c.dir, "demo.md")),
         folder: relative(BACKLOG, c.dir), screenshots: screenshots(c), retried: retried(c) > 0, unmet: unmet(cards, c),
         handoffs: c.handoffs.map(({ file, from, verdict, at, summary }) => ({ file, from, verdict, at, summary })),
       })),
     };
+  }
+
+  /**
+   * What the human reads at a gate on an agent's step: the agent's latest handoff (its summary, and
+   * its evidence, which for the tester is the evidence per criterion), and the commits to read: the
+   * story's since the commit that moved it to In progress, and the last round's since the latest one.
+   */
+  function gateView(c) {
+    const g = heldAt(c);
+    if (!g) return null;
+    const h = [...c.handoffs].reverse().find((x) => x.from !== HUMAN);
+    const text = h ? readFileSync(h.path, "utf8") : "";
+    let range = null;
+    try {
+      const id = escapeRe(c.meta.id);
+      const shas = git("log", "--format=%h", "-E", `--grep=^${id}: ([a-z_]+ → in_progress|unstuck from [a-z_]+: retry)$`).split("\n").filter(Boolean);
+      if (shas.length) range = { story: `${shas.at(-1)}..HEAD`, round: shas.length > 1 ? `${shas[0]}..HEAD` : null, head: git("rev-parse", "--short", "HEAD") };
+    } catch { /* not a git checkout: no range */ }
+    return { ...g, handoff: h ? { file: h.file, from: h.from, verdict: h.verdict, summary: section(text, "Summary"), evidence: section(text, "Evidence") } : null, range };
   }
 
   const boardHtml = (data) => readFileSync(join(PKG_ROOT, "src", "board.html"), "utf8")
@@ -812,7 +929,7 @@ export function project(root = findRoot(), { home, config: overrides } = {}) {
   return {
     root, home: HOME, backlog: BACKLOG, stateDir: STATE_DIR, loopDir: LOOP_DIR, config,
     loadCards, list, show, cardData, validate, next, newHandoff, move, start, request, gates, commit,
-    addCard, saveCard: save, trackerGate, needsHuman,
+    addCard, saveCard: save, trackerGate, needsHuman, heldAt,
     gateTarget, applyGate, approve, unstickTarget, applyUnstick, unstick, retried, challenges, blocked, unmet,
     boardData, board, boardServer, serve, runStatus, activity, recordActivity, startRun, initLoop,
   };

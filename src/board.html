@@ -89,6 +89,9 @@ dialog::backdrop { background: rgb(0 0 0 / 0.35); }
 .btn.back { background: var(--amber-soft); border-color: var(--amber); color: var(--amber); }
 .toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 8px 14px; border-radius: 8px; font-size: 0.85rem; max-width: min(90vw, 640px); z-index: 10; }
 .toast.err { background: var(--red); }
+.gatebox { display: grid; gap: 6px; border: 1px solid var(--amber); background: var(--amber-soft); border-radius: 8px; padding: 10px 12px; }
+.gatebox .pre { white-space: pre-wrap; font-size: 0.85rem; }
+.gatebox code.pre { display: block; font-family: var(--mono); background: var(--surface); border-radius: 6px; padding: 6px 8px; overflow-wrap: anywhere; }
 .thumb { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; object-position: top; border-radius: 6px; border: 1px solid var(--line); background: var(--sunk); }
 .shots { display: grid; gap: 10px; }
 .shots figure { margin: 0; display: grid; gap: 4px; }
@@ -181,7 +184,16 @@ const GATES = {
   "demo>in_progress": { action: "reject", verb: "Send back to In progress" },
   "accepted>done": { action: "approve", verb: "Mark done (merged and deployed)" },
 };
+// A card waiting at a human gate on an agent's step (config humanGates): dropping it on the held
+// move's lane passes it; dropping it on In progress sends it back.
+const heldGate = (c, to) => {
+  if (!c.gate || !c.leaf) return null;
+  if (to === c.gate.to) return { action: "approve", verb: `Approve: ${c.gate.label} passed` };
+  if (to === "in_progress") return { action: "reject", verb: "Send back to In progress" };
+  return null;
+};
 const gateFor = (c, to) => {
+  if (c.gate) return heldGate(c, to);
   const g = GATES[`${c.state}>${to}`];
   if (!g || !c.leaf) return null;
   if (c.state === "backlog" && c.needs !== "approve-plan") return null;
@@ -245,7 +257,7 @@ function render() {
   const ul = el("ul", "asks");
   for (const c of asks) {
     const li = el("li");
-    li.append(el("span", null, `${c.id} · ${ASK[c.blocked ? "blocked" : c.needs] || "merge, deploy, then approve done"}`));
+    li.append(el("span", null, `${c.id} · ${c.gate ? c.gate.label : ASK[c.blocked ? "blocked" : c.needs] || "merge, deploy, then approve done"}`));
     li.append(el("code", null, `${CFG.cli} ${c.needs === CFG.human.role ? `unstick ${c.id} retry|replan|park --reason "..."` : `approve ${c.id}`}`));
     ul.append(li);
   }
@@ -326,7 +338,8 @@ function cardEl(c) {
   if (c.type !== "story" && c.milestone && c.stories.length) chips.append(el("span", "chip", c.milestone));
   if (c.waiting_on.length) chips.append(el("span", "chip wait", `waits on ${c.waiting_on.join(", ")}`));
   if (c.unmet && c.unmet.length) chips.append(el("span", "chip wait", `after ${c.unmet.join(", ")}`));
-  if (c.needs) chips.append(el("span", "chip ask", ASK[c.blocked ? "blocked" : c.needs] || c.needs));
+  if (c.gate) chips.append(el("span", "chip ask", c.gate.label));
+  else if (c.needs) chips.append(el("span", "chip ask", ASK[c.blocked ? "blocked" : c.needs] || c.needs));
   if (c.attempts) chips.append(el("span", "chip", `sent back ${c.attempts}×`));
   if (chips.childElementCount) b.append(chips);
   if (c.criteria.length) {
@@ -358,7 +371,7 @@ function cardEl(c) {
   const h = c.handoffs.at(-1);
   if (h) b.append(el("div", "last", `${h.from} · ${h.verdict.replace("_", " ")} · ${h.at}`));
   b.addEventListener("click", () => openCard(c));
-  if (LIVE && STATES_FROM.has(c.state) && c.leaf) {
+  if (LIVE && (STATES_FROM.has(c.state) || c.gate) && c.leaf) {
     b.draggable = true;
     b.addEventListener("dragstart", (e) => { dragging = c; b.classList.add("dragging"); e.dataTransfer.setData("text/plain", c.id); e.dataTransfer.effectAllowed = "move"; markTargets(c); });
     b.addEventListener("dragend", () => { dragging = null; b.classList.remove("dragging"); markTargets(null); });
@@ -372,6 +385,7 @@ function openCard(c) {
   const close = el("button", "close", "Close");
   close.addEventListener("click", () => document.getElementById("detail").close());
   body.append(close, el("div", "sub mono", `${c.id} · ${COLUMNS[c.display_state][0]}${c.parent ? ` · story of ${c.parent}` : ""}`), el("h3", null, c.title));
+  if (c.gate) body.append(gatePanel(c));
   if (c.why) { const s = el("div"); s.append(el("h4", null, "Why"), el("p", null, c.why)); body.append(s); }
   if (c.criteria.length) {
     const s = el("div"); s.append(el("h4", null, "Acceptance criteria"));
@@ -397,7 +411,18 @@ function openCard(c) {
     for (const h of c.handoffs) { const li = el("li"); li.append(el("span", "mono", `${h.at}`), el("span", null, `${h.from} · ${h.verdict.replace("_", " ")}${h.summary ? ` — ${h.summary}` : ""}`)); ul.append(li); }
     s.append(ul); body.append(s);
   }
-  if (LIVE) {
+  if (LIVE && c.gate && c.leaf) {
+    // A human gate on an agent's step: pass it, or send it back with a reason.
+    const acts = el("div", "row");
+    for (const to of [c.gate.to, "in_progress"]) {
+      const g = heldGate(c, to);
+      const btn = el("button", "btn " + (g.action === "reject" ? "back" : "go"), g.action === "reject" ? "Send back" : "Approve");
+      btn.type = "button";
+      btn.addEventListener("click", () => { document.getElementById("detail").close(); askGate(c, to, g); });
+      acts.append(btn);
+    }
+    const s = el("div"); s.append(el("h4", null, "Your call"), acts); body.append(s);
+  } else if (LIVE) {
     const acts = el("div", "row");
     for (const [edge, g] of Object.entries(GATES)) {
       const [from, to] = edge.split(">");
@@ -425,6 +450,26 @@ function openCard(c) {
     if (acts.childElementCount) { const s = el("div"); s.append(el("h4", null, "Your call"), acts); body.append(s); }
   }
   document.getElementById("detail").showModal();
+}
+
+// What the human reads at a gate on an agent's step: the agent's handoff and what to look at.
+function gatePanel(c) {
+  const g = c.gate, s = el("div", "gatebox");
+  s.append(el("h4", null, `${g.label} · ${COLUMNS[g.from][0]} → ${COLUMNS[g.to][0]}`));
+  const h = g.handoff;
+  if (h) {
+    s.append(el("p", null, `${h.from} handed off (${h.file}, ${h.verdict.replace("_", " ")}):`));
+    if (h.summary) s.append(el("p", "pre", h.summary));
+  }
+  if (g.from === "review") {
+    if (g.range) {
+      s.append(el("p", null, "The story's commits, since it moved to In progress:"), el("code", "pre", `git log --oneline ${g.range.story}\ngit diff ${g.range.story}`));
+      if (g.range.round) s.append(el("p", null, "This round, since the last move to In progress:"), el("code", "pre", `git diff ${g.range.round}`));
+    } else s.append(el("p", "sub", `The commits are on ${CFG.loopBranch}, since the one that moved ${c.id} to In progress.`));
+  } else if (h && h.evidence) {
+    s.append(el("p", null, "The tester's evidence:"), el("p", "pre", h.evidence));
+  }
+  return s;
 }
 
 const STATES_FROM = new Set(Object.keys(GATES).map((k) => k.split(">")[0]));
