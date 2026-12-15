@@ -32,14 +32,15 @@ Refinement ─▶ Backlog ─▶ Ready ─▶ In progress ─▶ Review ─▶ T
 - a move by the wrong role (`--by`), or without the latest handoff from that role carrying the
   verdict the edge needs (`forward`, or `send_back` for a send-back) and a summary;
 - a third send-back: the card is flagged `needs: <human role>` instead, and holds the build slot
-  until the human unsticks it (`sdlc unstick <id> retry|replan|park --reason "<guidance>"`, or the
+  until the human unsticks it (`sdlc unstick <id> retry|replan|park|tester --reason "<guidance>"`, or the
   card's buttons on the served board). *Retry* is another round in In progress with the count at
   zero, once per approved plan; *replan* returns it to Backlog for the planner, whose new plan the
   human approves again; *park* returns it to Backlog waiting on plan approval, so the next Ready
   story builds meanwhile. Re-planned and parked stories leave their earlier code on the loop
   branch, and the next plan says what to keep. A story whose implementer, reviewer or tester handed
-  back `blocked` waits on the human the same way, with the same three ways out: run again, that
-  agent would block again;
+  back `blocked` waits on the human the same way, with the same ways out: run again, that agent
+  would block again. A blocked story in In progress with acceptance tests has a fourth: *send to
+  the tester* (below);
 - a fourth round of refinement: after three challenges the planner sent back, the card waits for
   the human's guidance (`sdlc approve <id> --reject "<guidance>"` in Refinement), which restarts
   the count;
@@ -64,6 +65,23 @@ Refinement ─▶ Backlog ─▶ Ready ─▶ In progress ─▶ Review ─▶ T
 - a gate given anywhere but `approve` or the served board, unless the config opens the one other
   door: `jira.allowGates`, where a person's transition in Jira asks the same gate through the same
   checks ([`jira.md`](jira.md)). An agent's move made in Jira is refused and put back.
+
+**An acceptance test the implementer disputes goes to the tester.** The implementer may not edit
+the acceptance tests (the gates check them against `acceptance_commit`), so a wrong test used to be
+a dead end. Now the implementer hands back
+`sdlc handoff <id> --from implementer --verdict blocked --disputes tests`, naming the file and line,
+the output, why the test is wrong (against the criterion, a decision or the code) and the change it
+proposes. Only an implementer's blocked handoff may dispute; any other `--disputes` is refused. Such
+a card does not wait on the human: the next step is the tester's (Job 3), who either fixes that
+assertion to test what the criterion means, re-records `acceptance_commit` and hands forward
+(`Settled the disputed test: fixed.`), or changes nothing and sends back with the reason
+(`Settled the disputed test: it stands.`). The card stays in In progress and the implementer runs
+again. The first dispute per approved plan goes to the tester on its own; a second dispute after
+the tester has settled one on the same plan waits on the human. The human can also send any blocked
+story in In progress with acceptance tests to the tester (`sdlc unstick <id> tester --reason "..."`,
+or *Send to the tester* on the board): the card stays in In progress, its send-back count is kept,
+and it does not use the plan's one extra round. `show --json` and the board data say
+`tester_settles: true` while the tester's step is next.
 
 **An orchestrator agent is deliberately not in charge of routing.** An agent that routes can decide
 review isn't needed this time. Routing is `sdlc next`, which is plain code: finish what is in
@@ -127,7 +145,8 @@ column of its least advanced story. A small feature can be its own story.
 2. **Context**, if a story was accepted: write its feature context, check it with a separate step
    that defaults to failing it, fix what that finds.
 3. **Build**, if a story is in flight or Ready: take it as far as it goes in this run (In progress
-   → Review → Testing → Demo), with send-backs bounded. It stops when the story waits on the human,
+   → Review → Testing → Demo), with send-backs bounded; a disputed acceptance test is settled by
+   the tester before the implementer runs again. It stops when the story waits on the human,
    when a step is `blocked`, or when a step did not move the card.
 4. **Refine:** up to two refinement steps on other cards (refine, challenge, or plan).
 5. **Board:** regenerate `backlog/board.html`.
@@ -207,12 +226,33 @@ project's docs rather than restating them. `validate` checks every cited path ex
 npx sdlc list                           # the board, in the terminal
 npx sdlc approve F-014                  # a human gate: Ready, Accepted, Done, or --reject "why"
 npx sdlc serve                          # the board, live: drag a card to approve or send it back
-npx sdlc unstick F-014 replan --reason "why"   # a story that waits on you: retry, replan or park
+npx sdlc unstick F-014 replan --reason "why"   # a story that waits on you: retry, replan, park or tester
                                         # (a card you send to In progress or Ready starts a run)
 npx sdlc board                          # backlog/board.html (read-only)
 npx sdlc init-loop --base main --install   # once: create the loop worktree
 SDLC_ROOT=$PWD node_modules/sdlc-agent-graph/scripts/sdlc-loop.sh   # one run, headless (what a schedule calls)
 ```
+
+**The loop's own test environment.** The loop runs on your machine beside you, so its gates must
+not use your development database. Give the loop a stack of its own, start it in `loop.prepare`,
+and point the loop at it with `loop.env`:
+
+```json
+"loop": {
+  "prepare": ["docker compose -f docker/compose.loop.yml -p myapp-loop up -d --wait", "npm run db:migrate"],
+  "env": {
+    "DATABASE_URL": "postgres://app:app@localhost:55433/app",
+    "CACHE_URL": "redis://localhost:56380"
+  }
+}
+```
+
+with the compose file publishing its services on ports of its own (here 55433 and 56380, not the
+5432 and 6379 your own stack uses). The loop script exports `loop.env` before the prepare commands
+(`sdlc loop-env` prints the exports), and the gates and every agent step get it too. **`loop.env`
+wins over the shell's environment**, unlike most tools' defaults: a variable exported in your shell
+profile must not redirect the loop to your database, which is the failure this guards against. The
+Jira credential variables are removed after the merge, so `loop.env` cannot hand them to an agent.
 
 **Before it runs unattended:** the work it builds on is committed and merged, the loop worktree
 exists with its dependencies installed, and two or three runs have been watched. Install the
@@ -221,7 +261,7 @@ schedule by hand, not from an agent.
 ## 8. Known constraints
 
 - **The loop shares your machine.** Test suites that race on a shared local database flake when
-  you and the loop run them at once.
+  you and the loop run them at once; give the loop its own stack (`loop.env`, §7).
 - **It never pushes, deploys, merges, or contacts anyone.** Merging and deploying are the human's.
 - **A permission mode is the real boundary.** The graph refuses moves that are not an agent's, but
   what an agent can do in the worktree is decided by the runner's permission settings.
@@ -236,6 +276,8 @@ Each rule above was added after the loop did the wrong thing without it.
 | A story sent back for a new plan takes the first refine slot | A re-plan the human was waiting on queued behind two new features being challenged |
 | Review sends back only for what the story promised; gaps become follow-up stories | Reviewers kept finding real but unpromised edge cases; each fix added code, and the next review found the edges of that code |
 | Findings mostly in the last round's fixes go to the human, not another round; reviewers describe failures, not fixes | A story went nine review rounds, each finding caused by the previous fix, with reviewers designing the patches |
+| An acceptance test the implementer disputes goes to the tester, who fixes it or says why it stands; the human can send a blocked story to the tester without using the plan's one retry | A story stalled two rounds on one assertion that compared a rounded display figure with the exact value: the implementer could not edit it, and the retry ran the implementer again, which blocked again |
+| The loop's gates and steps run in `loop.env`, over the shell's environment | A gates run fell back to the developer's database, because the loop's own stack was never wired in, and failed for that alone |
 | A `blocked` handoff waits on the human with the unstick options | A blocked implementer showed as an ordinary In progress card, and the next run would have blocked again |
 | Approving a plan clears acceptance tests written for an earlier plan | A re-planned story's implementer refused to build because the old acceptance tests asserted the plan that was replaced |
 | Only the implementer and tester commit code | A planner's commit, made beside a build in the same worktree, swept that build's half-finished code into a "plan" commit |

@@ -223,7 +223,7 @@ The card is then moved to *Human Review* while it waits, and moving it to *In Re
 which human gates a status change can give and which only a label can. With `allowGates` off, the
 move is refused and put back like any other gate.
 
-Unsticking a story (retry, re-plan, park) is not offered from Jira; it needs `sdlc unstick` or the
+Unsticking a story (retry, re-plan, park, send to the tester) is not offered from Jira; it needs `sdlc unstick` or the
 served board.
 
 When a gate from Jira gives the loop work (a plan approved, a story sent back, a story done), the

@@ -16,11 +16,26 @@ come first), the feature context files covering the paths you'll touch, and the 
 ## Do
 - Build to the plan. If the plan is wrong, stop and say so in a `blocked` handoff rather than
   building something else.
-- **Never edit the acceptance tests** listed in the card. If one is wrong, say so in the handoff;
-  the tester owns it.
+- **Never edit the acceptance tests** listed in the card (the gates check them against
+  `acceptance_commit`). If one is wrong, dispute it: the tester owns it and settles it.
 - Follow the project's rules (its agent instructions file). Docs ship with the code: update the
   docs that describe what you changed, in the same commit.
 - Stop after three attempts at the same failure with no progress: write a `blocked` handoff.
+
+## Disputing an acceptance test
+When an acceptance test asserts something the criterion does not mean (it contradicts the
+criterion, a project decision, or code the story does not own), do not build around it and do not
+build something you think is wrong to make it pass. Dispute it:
+
+1. `sdlc handoff <id> --from implementer --verdict blocked --disputes tests`.
+2. In its Summary and Evidence: the test file and line; the output it fails with; why it is wrong,
+   against the criterion, a decision, or the code it tests; and the change you propose to the
+   assertion.
+3. Commit the handoff and stop. The tester settles it next: fixes that assertion and re-records
+   `acceptance_commit`, or says why it stands. Then you run again; read the tester's handoff first.
+
+Dispute only a test that is wrong, never one that is hard to pass. A second dispute on the same
+plan, after the tester has settled one, waits on the human.
 
 ## Review your own change before review does
 Reviewers find the cases no test covers yet, and every round they send back costs a full build.

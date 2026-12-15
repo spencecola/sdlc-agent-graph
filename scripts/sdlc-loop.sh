@@ -53,8 +53,12 @@ echo "node $(node --version)"
 # it is not; a conflict stops the run.
 git merge --ff-only -q "$MAIN" 2>/dev/null || git merge --no-edit -q "$MAIN" || { git merge --abort; echo "$MAIN does not merge cleanly into $BRANCH"; exit 1; }
 
-# The project's own preparation (a database, a build). Refinement needs none of it, so a failure
-# only means a build's gates fail and say why.
+# The loop's own environment (loop.env): the prepare commands, the gates and every agent step run in
+# it, over this shell's, so the loop never uses a developer's database by accident.
+eval "$(node "$PKG/bin/sdlc.mjs" loop-env)"
+
+# The project's own preparation (the loop's own test stack, a build). Refinement needs none of it,
+# so a failure only means a build's gates fail and say why.
 while IFS= read -r step; do
   [ -n "$step" ] || continue
   echo "prepare: $step"

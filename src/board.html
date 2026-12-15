@@ -170,6 +170,7 @@ const UNSTICK = {
   retry: { to: "in_progress", verb: "Another round", hint: "What should the implementer do differently? Send-backs count from zero." },
   replan: { to: "backlog", verb: "Re-plan it", hint: "What should the new plan change? Its code so far stays on the loop branch; the plan says what to keep." },
   park: { to: "backlog", verb: "Park it", hint: "Why park it? Approving its plan later resumes it; the next Ready story builds meanwhile." },
+  tester: { to: "in_progress", verb: "Send to the tester", hint: "Which acceptance test is in question, and what should the tester weigh? The tester fixes it or says why it stands; then the implementer resumes." },
 };
 const CFG = (DATA && DATA.config) || { human: { role: "owner", name: "the owner" }, cli: "npx sdlc", title: "Build board", loopBranch: "sdlc/loop", backlogDir: "backlog" };
 const ASK = { "approve-plan": "approve the plan", accept: "accept the demo", [CFG.human.role]: "your call: sent back too often", blocked: "your call: blocked on a decision" };
@@ -258,7 +259,7 @@ function render() {
   for (const c of asks) {
     const li = el("li");
     li.append(el("span", null, `${c.id} · ${c.gate ? c.gate.label : ASK[c.blocked ? "blocked" : c.needs] || "merge, deploy, then approve done"}`));
-    li.append(el("code", null, `${CFG.cli} ${c.needs === CFG.human.role ? `unstick ${c.id} retry|replan|park --reason "..."` : `approve ${c.id}`}`));
+    li.append(el("code", null, `${CFG.cli} ${c.needs === CFG.human.role ? `unstick ${c.id} retry|replan|park|tester --reason "..."` : `approve ${c.id}`}`));
     ul.append(li);
   }
   you.append(ul);
@@ -442,6 +443,7 @@ function openCard(c) {
     if (c.needs === CFG.human.role && ["in_progress", "review", "testing"].includes(c.state) && c.leaf) {
       for (const [choice, u] of Object.entries(UNSTICK)) {
         if (choice === "retry" && c.retried) continue;
+        if (choice === "tester" && !(c.blocked && c.state === "in_progress" && c.acceptance_tests.length && c.acceptance_tests[0] !== "none")) continue;
         const btn = el("button", "btn " + (choice === "retry" ? "go" : "back"), u.verb); btn.type = "button";
         btn.addEventListener("click", () => { document.getElementById("detail").close(); askGate(c, u.to, { action: "unstick", choice, verb: u.verb, hint: u.hint }); });
         acts.append(btn);

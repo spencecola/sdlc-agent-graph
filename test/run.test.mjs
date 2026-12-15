@@ -152,3 +152,46 @@ test("no agent step gets the Jira credentials, so no agent can transition a work
   assert.equal(runner.calls[0].env.MY_JIRA_TOKEN, undefined);
   assert.ok(runner.calls[0].env.PATH);
 });
+
+test("a disputed acceptance test: the tester settles it (Job 3), then the implementer runs again", async () => {
+  const disputed = "---\nfrom: implementer\nverdict: blocked\ndisputes: tests\nat: 2026-12-14\nstate: in_progress\n---\n## Summary\nThe assertion is wrong.\n";
+  const r = repo([["F-001-a", card("F-001", { state: "in_progress", priority: 1, acceptance_tests: ["test/a.test.js"], acceptance_commit: "abc", approvals: ["ready 2026-12-01"] }), {
+    "01-owner.md": "---\nfrom: owner\nverdict: forward\nat: 2026-12-14\n---\n## Summary\nApproved: backlog → ready. (From the board.)\n",
+    "02-implementer.md": disputed,
+  }]]);
+  const dir = join(r.root, "backlog/F-001-a/handoffs");
+  const runner = fake(({ role }) => {
+    if (role === "tester") {
+      writeFileSync(join(dir, "03-tester.md"), "---\nfrom: tester\nverdict: forward\nat: 2026-12-14\n---\n## Summary\nSettled the disputed test: fixed.\n");
+      return { value: { verdict: "forward", summary: "Settled the disputed test: fixed." } };
+    }
+    return { value: { verdict: "blocked", summary: "blocked on a decision" } };
+  });
+  const report = await runOnce({ root: r.root, runner, log: quiet });
+  assert.deepEqual(runner.calls.map((c) => c.role), ["tester", "implementer"]);
+  assert.match(runner.calls[0].task, /Job 3: settle the acceptance test the implementer disputes on story F-001/);
+  assert.ok(report.steps.some((s) => /F-001 tester \(disputed test\): forward/.test(s)));
+  assert.equal(r.read("F-001-a").state, "in_progress");
+});
+
+test("a tester step that does not finish on a dispute stops the build", async () => {
+  const r = repo([["F-001-a", card("F-001", { state: "in_progress", priority: 1, acceptance_tests: ["test/a.test.js"], acceptance_commit: "abc", approvals: ["ready 2026-12-01"] }), {
+    "01-implementer.md": "---\nfrom: implementer\nverdict: blocked\ndisputes: tests\nat: 2026-12-14\n---\n## Summary\nWrong.\n",
+  }]]);
+  const runner = fake(() => ({ value: null, problem: "cut off" }));
+  await runOnce({ root: r.root, runner, log: quiet });
+  assert.deepEqual(runner.calls.map((c) => c.role), ["tester"]);
+});
+
+test("loop.env reaches every step over the shell's environment, but not the Jira credentials", async () => {
+  const r = repo([["F-002-b", card("F-002", { priority: 2 })]], { loop: { env: { LOOP_DB: "loop-db", JIRA_EMAIL: "x@example.com", MY_TOKEN: "t" } }, jira: { tokenEnv: "MY_TOKEN" } });
+  const runner = fake(() => ({ value: { verdict: "forward", summary: "refined" } }));
+  const saved = process.env.LOOP_DB;
+  process.env.LOOP_DB = "my-db";
+  try { await runOnce({ root: r.root, runner, log: quiet }); }
+  finally { if (saved === undefined) delete process.env.LOOP_DB; else process.env.LOOP_DB = saved; }
+  assert.equal(runner.calls[0].env.LOOP_DB, "loop-db");
+  assert.equal(runner.calls[0].env.JIRA_EMAIL, undefined);
+  assert.equal(runner.calls[0].env.MY_TOKEN, undefined);
+  assert.ok(runner.calls[0].env.PATH);
+});

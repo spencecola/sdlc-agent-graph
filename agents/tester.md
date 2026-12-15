@@ -42,4 +42,22 @@ Then `sdlc handoff <id> --from tester --verdict forward|send_back` and
 waits for a human gate (a project can put one on Testing → Demo), your step is done: the human reads
 your evidence and passes the card or sends it back.
 
+## Job 3: settle a disputed acceptance test (story in In progress)
+The implementer's latest handoff disputes an acceptance test (`disputes: tests`), or the human sent
+the story to you (`Send to the tester (unstuck …)`, with their guidance). The implementer may not
+edit the acceptance tests, so you are the only one who can change them. You are an independent
+check, not the implementer's helper: weigh the dispute against the criterion, the approved plan and
+the project's decisions, not against what would let the build pass.
+- Read the disputed test, its output, and the implementer's reasoning. Run it yourself.
+- **If the test is wrong**, fix only that assertion so it tests what the criterion means. Never
+  weaken another assertion, and never drop a refusal case. Commit it
+  (`sdlc commit <id> --by tester --message "..."`), set `acceptance_commit` to that commit's sha in
+  the card, and commit again. Handoff: `sdlc handoff <id> --from tester --verdict forward`, Summary
+  starting `Settled the disputed test: fixed.` and saying what changed and why.
+- **If it stands**, change nothing. Handoff: `sdlc handoff <id> --from tester --verdict send_back`,
+  Summary starting `Settled the disputed test: it stands.` and saying why, against the criterion,
+  so the implementer can build to it.
+
+Commit the handoff. Do not move the card: it stays in In progress, and the implementer runs next.
+
 Return the handoff's path, your verdict and a one-line summary.

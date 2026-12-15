@@ -387,7 +387,7 @@ test("a story sent back twice is unstuck only by the human: another round, a new
   try {
     assert.match((await b.gate({ id: "F-004", from: "review", action: "unstick", choice: "retry", reason: "go" })).body.error, /not waiting for you/);
     assert.match((await b.gate({ id: "F-001", from: "review", action: "unstick", choice: "retry", reason: " " })).body.error, /guidance/);
-    assert.match((await b.gate({ id: "F-001", from: "review", action: "unstick", choice: "delete", reason: "go" })).body.error, /retry, replan or park/);
+    assert.match((await b.gate({ id: "F-001", from: "review", action: "unstick", choice: "delete", reason: "go" })).body.error, /retry, replan, park or tester/);
     assert.equal((await b.gate({ id: "F-001", from: "testing", action: "unstick", choice: "retry", reason: "go" })).status, 409);
     assert.deepEqual(b.started, [], "a refused unstick starts nothing");
 
@@ -617,4 +617,96 @@ test("gates pass when every configured command passes and the acceptance tests a
 test("a config that names an agent's role for the human is refused", () => {
   const r = repo([["F-001-a", card("F-001")]], { config: { human: { role: "planner", name: "P" } } });
   assert.throws(() => project(r.root), /is an agent's role/);
+});
+
+// ── A disputed acceptance test goes to the tester ──
+
+const disputed = "---\nfrom: implementer\nverdict: blocked\ndisputes: tests\nat: 2026-12-14\nstate: in_progress\n---\n## Summary\ntest/a.test.js:12 compares the rounded figure with the exact one.\n";
+
+test("an acceptance test the implementer disputes goes to the tester, not the owner, and the build carries on", () => {
+  const r = repo([
+    ["F-001-a", card("F-001", { state: "in_progress", priority: 1, size: "M", acceptance_tests: ["test/a.test.js"], acceptance_commit: "abc" }), {
+      "01-owner.md": handoff(OWNER, "forward", "Approved: backlog → ready. (From the board.)"),
+      "02-implementer.md": disputed,
+    }],
+    ["F-005-e", card("F-005", { state: "ready", priority: 2, size: "S" })],
+  ]);
+  const shown = JSON.parse(r.run("show", "F-001", "--json").stdout);
+  assert.equal(shown.tester_settles, true, "the tester settles it");
+  assert.equal(shown.blocked, false);
+  assert.equal(shown.needs, "", "not the owner");
+  assert.deepEqual(JSON.parse(r.run("next").stdout).build, { id: "F-001", state: "in_progress" }, "the run keeps building it");
+  const data = JSON.parse(/let DATA = (.*);\n/.exec(readFileSync(r.run("board", "--out", join(r.root, "b.html")).stdout.trim(), "utf8"))[1]);
+  assert.equal(data.cards.find((c) => c.id === "F-001").tester_settles, true);
+});
+
+test("a second dispute after the tester has settled one on the same plan waits on the owner and holds the slot", () => {
+  const r = repo([
+    ["F-001-a", card("F-001", { state: "in_progress", priority: 1, size: "M", acceptance_tests: ["test/a.test.js"], acceptance_commit: "abc" }), {
+      "01-owner.md": handoff(OWNER, "forward", "Approved: backlog → ready. (From the board.)"),
+      "02-implementer.md": disputed,
+      "03-tester.md": handoff("tester", "send_back", "Settled the disputed test: it stands. The criterion asks for the exact figure."),
+      "04-implementer.md": disputed,
+    }],
+    ["F-005-e", card("F-005", { state: "ready", priority: 2, size: "S" })],
+  ]);
+  const shown = JSON.parse(r.run("show", "F-001", "--json").stdout);
+  assert.equal(shown.tester_settles, false);
+  assert.equal(shown.blocked, true);
+  assert.equal(shown.needs, OWNER);
+  const n = JSON.parse(r.run("next").stdout);
+  assert.equal(n.build, null, "it holds the slot until the owner decides");
+  assert.match(n.note, /retry\|replan\|park\|tester/);
+});
+
+test("only an implementer's blocked handoff can dispute, and only the tests", () => {
+  const r = repo([["F-001-a", card("F-001", { state: "in_progress", acceptance_tests: ["test/a.test.js"] })]]);
+  for (const args of [["--from", "reviewer", "--verdict", "blocked"], ["--from", "implementer", "--verdict", "send_back"],
+    ["--from", "implementer", "--verdict", "forward"], ["--from", "implementer", "--verdict", "blocked", "--disputes", "plan"]]) {
+    const which = args.includes("--disputes") ? [] : ["--disputes", "tests"];
+    const out = r.run("handoff", "F-001", ...args, ...which);
+    assert.equal(out.status, 1, args.join(" "));
+    assert.match(out.stderr, /only an implementer's blocked handoff can dispute/);
+  }
+  assert.equal(existsSync(join(r.root, "backlog/F-001-a/handoffs/01-implementer.md")), false, "a refused dispute writes nothing");
+  const ok = r.run("handoff", "F-001", "--from", "implementer", "--verdict", "blocked", "--disputes", "tests");
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.match(readFileSync(join(r.root, ok.stdout.trim()), "utf8"), /\nverdict: blocked\ndisputes: tests\n/);
+});
+
+test("the owner can send a blocked story to the tester from the board: it stays, keeps its attempts, and is not the one retry", async () => {
+  const b = await served([
+    ["F-001-a", card("F-001", { state: "in_progress", priority: 1, size: "M", attempts: 2, acceptance_tests: ["test/a.test.js"], acceptance_commit: "abc" }), {
+      "01-owner.md": handoff(OWNER, "forward", "Approved: backlog → ready. (From the board.)"),
+      "02-implementer.md": handoff("implementer", "blocked", "Blocked: line 9 of the test is wrong."),
+    }],
+    ["F-002-b", card("F-002", { state: "in_progress", priority: 2, size: "M", acceptance_tests: ["none"] }), {
+      "01-implementer.md": handoff("implementer", "blocked", "Blocked: a decision."),
+    }],
+  ]);
+  try {
+    assert.match((await b.gate({ id: "F-002", from: "in_progress", action: "unstick", choice: "tester", reason: "x" })).body.error, /not blocked in In progress with acceptance tests/);
+    assert.match((await b.gate({ id: "F-001", from: "in_progress", action: "unstick", choice: "nope", reason: "x" })).body.error, /retry, replan, park or tester/);
+    assert.equal((await b.gate({ id: "F-001", from: "in_progress", action: "unstick", choice: "tester", reason: "check line 9" })).status, 200);
+    const shown = JSON.parse(b.run("show", "F-001", "--json").stdout);
+    assert.equal(shown.state, "in_progress");
+    assert.equal(shown.attempts, 2, "the round's attempts are kept");
+    assert.equal(shown.tester_settles, true);
+    assert.equal(shown.needs, "");
+    assert.match(shown.handoffs.at(-1).summary, /^Send to the tester \(unstuck from in_progress, from the board\): check line 9$/);
+    assert.equal(project(b.root).retried(project(b.root).loadCards().find((c) => c.meta.id === "F-001")), 0, "not the plan's one extra round");
+    assert.deepEqual(b.started, ["F-001"]);
+  } finally { b.server.close(); }
+});
+
+test("loop.env reaches the gates over the shell's environment, but never the Jira credentials", () => {
+  const config = { loop: { env: { LOOP_DB: "loop-db", JIRA_API_TOKEN: "from-config" } },
+    gates: { commands: ["node -e \"process.exit(process.env.LOOP_DB === 'loop-db' && !process.env.JIRA_API_TOKEN ? 0 : 7)\""] } };
+  const r = repo([["F-001-a", card("F-001", { state: "in_progress", acceptance_tests: ["none"], approvals: ["ready 2026-12-01"] })]], { config, branch: "main" });
+  const env = { ...process.env, SDLC_NO_RUN: "1", LOOP_DB: "my-db", JIRA_API_TOKEN: "from-shell" };
+  delete env.SDLC_ROOT;
+  const out = spawnSync(process.execPath, [BIN, "gates", "F-001"], { cwd: r.root, encoding: "utf8", env });
+  assert.equal(out.status, 0, out.stdout);
+  const exports = spawnSync(process.execPath, [BIN, "loop-env"], { cwd: r.root, encoding: "utf8", env }).stdout;
+  assert.equal(exports, "export LOOP_DB='loop-db'\n");
 });

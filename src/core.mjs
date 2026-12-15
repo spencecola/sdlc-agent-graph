@@ -12,7 +12,7 @@ import { createServer } from "node:http";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
-import { AGENT_ROLES, PKG_ROOT, findRoot, loadConfig } from "./config.mjs";
+import { AGENT_ROLES, PKG_ROOT, findRoot, loadConfig, loopEnv, withoutJira } from "./config.mjs";
 
 export const STATES = ["refinement", "backlog", "ready", "in_progress", "review", "testing", "demo", "accepted", "done"];
 // One story is built at a time. A story in Demo or Accepted waits on the human, not on the loop, so
@@ -49,12 +49,17 @@ export const EDGES = {
  *    stays on the loop branch; the new plan says what to keep, rework or remove.
  *  - park: back to Backlog, waiting on plan approval, so the next Ready story builds meanwhile.
  *    Approving the plan resumes it; sending the plan back re-plans it.
+ *  - tester: a blocked story in In progress with acceptance tests goes to the tester, who settles the
+ *    acceptance test in question (fixes it, or says why it stands); then the implementer resumes. It
+ *    stays in In progress, keeps its send-back count, and is not the plan's one extra round.
  */
 export const UNSTICK = {
   retry: { to: "in_progress", verb: "Another round", said: "another round in In progress with your guidance; send-backs count from zero" },
   replan: { to: "backlog", verb: "Re-plan it", said: "back to the planner; you approve the new plan" },
   park: { to: "backlog", verb: "Park it", said: "parked in Backlog; approve its plan to resume it, and the next Ready story builds meanwhile" },
+  tester: { to: "in_progress", verb: "Send to the tester", said: "the tester settles the acceptance test in question, then the implementer resumes" },
 };
+const UNSTICK_CHOICES = "retry|replan|park|tester";
 
 // The human's moves that give the loop work: a send-back to In progress, a plan approved to Ready, a
 // story done (which frees the one build slot), and a human gate on an agent's step passed (Testing or
@@ -159,6 +164,8 @@ export function project(root = findRoot(), { home, config: overrides } = {}) {
   root = resolve(root);
   const config = loadConfig(root, overrides);
   config.humanGates = humanGatesOf(config.humanGates);
+  let LOOP_ENV;
+  try { LOOP_ENV = loopEnv(config); } catch (err) { fail(err.message); }
   const HUMAN_GATES = config.humanGates;
   const HUMAN = config.human.role;
   const NAME = config.human.name;
@@ -288,7 +295,7 @@ export function project(root = findRoot(), { home, config: overrides } = {}) {
   function cardData(id) {
     const cards = loadCards();
     const c = byId(cards, id);
-    return { ...c.meta, needs: c.meta.needs || (blocked(c) ? HUMAN : ""), blocked: blocked(c), gate: heldAt(c),
+    return { ...c.meta, needs: c.meta.needs || (blocked(c) ? HUMAN : ""), blocked: blocked(c), tester_settles: testerSettles(c), gate: heldAt(c),
       display_state: displayState(cards, c), leaf: isLeaf(cards, c),
       folder: relative(HOME, c.dir), criteria: criteria(c.body), stories: children(cards, id).map((k) => k.meta.id),
       handoffs: c.handoffs.map(({ file, from, verdict, at, summary }) => ({ file, from, verdict, at, summary })) };
@@ -351,8 +358,22 @@ export function project(root = findRoot(), { home, config: overrides } = {}) {
   // A story whose implementer, reviewer or tester handed back `blocked` needs a decision only the
   // human can make (the reviewer blocks when the fixes keep feeding the findings). Run again, the
   // same agent would block again, so it waits on them like a story sent back too often.
-  const blocked = (c) => BUILDING.includes(c.meta.state)
+  const blocked = (c) => BUILDING.includes(c.meta.state) && !testerSettles(c)
     && ["implementer", "reviewer", "tester"].includes(c.handoffs.at(-1)?.from) && c.handoffs.at(-1)?.verdict === "blocked";
+  // The implementer may not edit the acceptance tests (the gates check them against acceptance_commit),
+  // so when it says one is wrong only the tester can settle it: fix the test, or say why it stands.
+  // The first dispute per approved plan goes to the tester on its own; one after the tester has
+  // settled a dispute on the same plan waits on the human. The human can also send a blocked story
+  // to the tester ("Send to the tester"). Without this, a wrong test was a dead end: the implementer
+  // blocked, another round ran the implementer again, and it blocked again.
+  const sinceApproval = (c) => c.handoffs.slice(c.handoffs.findLastIndex((h) => h.from === HUMAN && /^Approved: backlog → ready/.test(h.summary ?? "")) + 1);
+  const settled = (c) => sinceApproval(c).filter((h) => h.from === "tester" && /^Settled the disputed test/.test(h.summary ?? "")).length;
+  function testerSettles(c) {
+    const h = c.handoffs.at(-1);
+    if (c.meta.state !== "in_progress" || !h) return false;
+    if (h.from === HUMAN && /^Send to the tester \(unstuck/.test(h.summary ?? "")) return true;
+    return h.from === "implementer" && h.verdict === "blocked" && h.disputes === "tests" && settled(c) === 0;
+  }
   const waitsOnHuman = (c) => c.meta.needs === HUMAN || blocked(c);
 
   /**
@@ -396,7 +417,7 @@ export function project(root = findRoot(), { home, config: overrides } = {}) {
       + `: ${NAME} sends it back to Ready (the board, or ${CLI} approve <id> --reject); no new story starts until then`;
     else if (flight.length) out.note = [
       gated.length && `${gated.map((c) => `${c.meta.id} waits for ${heldAt(c).label}`).join(", ")}: ${NAME} passes it or sends it back (${CLI} approve <id> [--reject "<why>"], or the board); no new story starts until then`,
-      stuckHere.length && `${stuckHere.map((c) => c.meta.id).join(", ")} waits for ${NAME}: sent back too often, or blocked on a decision; no new story starts until it is unstuck (${CLI} unstick <id> retry|replan|park --reason "...", or the board)`,
+      stuckHere.length && `${stuckHere.map((c) => c.meta.id).join(", ")} waits for ${NAME}: sent back too often, or blocked on a decision; no new story starts until it is unstuck (${CLI} unstick <id> ${UNSTICK_CHOICES} --reason "...", or the board)`,
     ].filter(Boolean).join("; ");
     else {
       // A Ready story whose stories it builds on are not accepted yet waits; the next one starts.
@@ -427,15 +448,18 @@ export function project(root = findRoot(), { home, config: overrides } = {}) {
 
   // ── Moving ──
 
-  function newHandoff(id, from, verdict = "forward") {
+  function newHandoff(id, from, verdict = "forward", disputes) {
     if (!ROLES.includes(from)) fail(`unknown role ${from}`);
     if (!["forward", "send_back", "blocked"].includes(verdict)) fail(`unknown verdict ${verdict}`);
+    // Only the implementer, blocked, can dispute, and only the acceptance tests: the tester settles it.
+    if (disputes !== undefined && !(disputes === "tests" && from === "implementer" && verdict === "blocked"))
+      fail("only an implementer's blocked handoff can dispute, and only the acceptance tests (--disputes tests)");
     const c = byId(loadCards(), id);
     const hd = join(c.dir, "handoffs");
     mkdirSync(hd, { recursive: true });
     const n = String(c.handoffs.length + 1).padStart(2, "0");
     const path = join(hd, `${n}-${from}.md`);
-    writeFileSync(path, `---\nfrom: ${from}\nverdict: ${verdict}\nat: ${today()}\nstate: ${c.meta.state}\n---\n` +
+    writeFileSync(path, `---\nfrom: ${from}\nverdict: ${verdict}\n${disputes ? `disputes: ${disputes}\n` : ""}at: ${today()}\nstate: ${c.meta.state}\n---\n` +
       "## Summary\n\n## Acceptance criteria\n\n## Evidence\n\n## For the next step\n");
     return path;
   }
@@ -497,7 +521,7 @@ export function project(root = findRoot(), { home, config: overrides } = {}) {
         const msg = `${id} has been sent back ${MAX_SEND_BACKS} times; flagged for ${NAME} instead`;
         // The human's own send-back at a gate is not refused: it is recorded, and the card waits on
         // them to unstick it, as an agent's third send-back does.
-        if (countSendBack) return `${msg}: unstick it (${CLI} unstick ${id} retry|replan|park --reason "...", or the board)`;
+        if (countSendBack) return `${msg}: unstick it (${CLI} unstick ${id} ${UNSTICK_CHOICES} --reason "...", or the board)`;
         fail(msg, 3);
       }
     }
@@ -555,9 +579,12 @@ export function project(root = findRoot(), { home, config: overrides } = {}) {
   /** The deterministic checks, recorded for `move … review`. Never an agent. */
   function gates(id) {
     const c = byId(loadCards(), id);
+    // The loop's own environment (loop.env) over the shell's, so the gates never fall back to a
+    // developer's database; never the Jira credentials.
+    const env = withoutJira(config, { ...process.env, ...LOOP_ENV });
     const run = (cmd, args) => {
-      const r = args ? spawnSync(cmd, args, { cwd: HOME, encoding: "utf8", maxBuffer: 1 << 28 })
-        : spawnSync(cmd, { cwd: HOME, encoding: "utf8", maxBuffer: 1 << 28, shell: true });
+      const r = args ? spawnSync(cmd, args, { cwd: HOME, env, encoding: "utf8", maxBuffer: 1 << 28 })
+        : spawnSync(cmd, { cwd: HOME, env, encoding: "utf8", maxBuffer: 1 << 28, shell: true });
       const tail = `${r.stdout ?? ""}${r.stderr ?? ""}${r.error ? r.error.message : ""}`.trim().split("\n").slice(-15).join("\n");
       return { cmd: args ? [cmd, ...args].join(" ") : cmd, code: r.status ?? 1, tail };
     };
@@ -694,8 +721,10 @@ export function project(root = findRoot(), { home, config: overrides } = {}) {
 
   function unstickTarget(c, choice, reason) {
     if (!(BUILDING.includes(c.meta.state) && waitsOnHuman(c))) fail(`${c.meta.id} is not waiting for you to unstick it`);
-    const u = UNSTICK[choice] ?? fail("unstick takes retry, replan or park");
+    const u = UNSTICK[choice] ?? fail("unstick takes retry, replan, park or tester");
     if (choice === "retry" && retried(c)) fail(`${c.meta.id} has had another round on this plan already; re-plan or park it`);
+    if (choice === "tester" && !(c.meta.state === "in_progress" && blocked(c) && c.meta.acceptance_tests.length && c.meta.acceptance_tests[0] !== "none"))
+      fail(`${c.meta.id} is not blocked in In progress with acceptance tests for the tester to settle`);
     if (!String(reason ?? "").trim()) fail("unsticking needs your guidance for the next agent");
     return u;
   }
@@ -713,12 +742,13 @@ export function project(root = findRoot(), { home, config: overrides } = {}) {
     const u = unstickTarget(c, choice, reason);
     const s = c.meta.state;
     const path = newHandoff(id, HUMAN, "send_back");
-    const code = choice === "retry" ? "" : `\nThe earlier attempt's code is on ${LOOP_BRANCH}: the plan says what to keep, rework or remove.`;
+    const code = ["retry", "tester"].includes(choice) ? "" : `\nThe earlier attempt's code is on ${LOOP_BRANCH}: the plan says what to keep, rework or remove.`;
     writeFileSync(path, readFileSync(path, "utf8").replace("## Summary\n",
       `## Summary\n${u.verb} (unstuck from ${s}, from ${via}): ${String(reason).trim()}${code}\n`));
     const fresh = byId(loadCards(), id);
     fresh.meta.state = u.to;
-    fresh.meta.attempts = 0;
+    // Sending a story to the tester keeps its send-back count: it is not another round.
+    if (choice !== "tester") fresh.meta.attempts = 0;
     fresh.meta.needs = choice === "park" ? "approve-plan" : "";
     save(fresh);
     commit(id, HUMAN, `unstuck from ${s}: ${choice}`);
@@ -733,7 +763,7 @@ export function project(root = findRoot(), { home, config: overrides } = {}) {
       generated: new Date().toISOString(), states: STATES, next: next(cards), problems: validate(cards),
       config: { human: { role: HUMAN, name: NAME }, cli: CLI, title: config.title, loopBranch: LOOP_BRANCH, backlogDir: config.backlogDir },
       cards: cards.map((c) => ({
-        ...c.meta, needs: c.meta.needs || (stuck(c) || blocked(c) ? HUMAN : ""), blocked: blocked(c), gate: gateView(c), display_state: displayState(cards, c), leaf: isLeaf(cards, c),
+        ...c.meta, needs: c.meta.needs || (stuck(c) || blocked(c) ? HUMAN : ""), blocked: blocked(c), tester_settles: testerSettles(c), gate: gateView(c), display_state: displayState(cards, c), leaf: isLeaf(cards, c),
         why: section(c.body, "Why").split("\n\n")[0], criteria: criteria(c.body),
         stories: children(cards, c.meta.id).map((k) => k.meta.id), demo: existsSync(join(c.dir, "demo.md")),
         folder: relative(BACKLOG, c.dir), screenshots: screenshots(c), retried: retried(c) > 0, unmet: unmet(cards, c),
@@ -927,10 +957,10 @@ export function project(root = findRoot(), { home, config: overrides } = {}) {
   }
 
   return {
-    root, home: HOME, backlog: BACKLOG, stateDir: STATE_DIR, loopDir: LOOP_DIR, config,
+    root, home: HOME, backlog: BACKLOG, stateDir: STATE_DIR, loopDir: LOOP_DIR, config, loopEnv: LOOP_ENV,
     loadCards, list, show, cardData, validate, next, newHandoff, move, start, request, gates, commit,
     addCard, saveCard: save, trackerGate, needsHuman, heldAt,
-    gateTarget, applyGate, approve, unstickTarget, applyUnstick, unstick, retried, challenges, blocked, unmet,
+    gateTarget, applyGate, approve, unstickTarget, applyUnstick, unstick, retried, challenges, blocked, testerSettles, settled, unmet,
     boardData, board, boardServer, serve, runStatus, activity, recordActivity, startRun, initLoop,
   };
 }

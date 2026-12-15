@@ -101,7 +101,7 @@ Try it on the example: `cd examples/todo-app && node ../../bin/sdlc.mjs list`, t
 `sdlc board` writes a read-only `backlog/board.html`. `sdlc serve` serves it on 127.0.0.1 with a
 token printed in your terminal; there, dragging a card to another lane is your gate (approve a plan,
 accept a demo, mark done, send back with a reason), and a stuck card offers *another round*,
-*re-plan* or *park*. A card waiting at a human gate on an agent step shows the gate's label;
+*re-plan* or *park*, and a blocked one in In progress also *send to the tester*. A card waiting at a human gate on an agent step shows the gate's label;
 opened, it shows the agent's handoff and the commits or evidence to read, with *Approve* and *Send
 back*. While a run is going, the board shows each agent's latest action on its card.
 Your moves that give the loop work (a plan approved, a story sent back, a story done) start a run in
@@ -117,7 +117,7 @@ terminal, so no agent can open your gates.
 |---|---|
 | `sdlc approve <id>` | Backlog → Ready (the plan), Demo → Accepted, Accepted → Done |
 | `sdlc approve <id> --reject "<why>"` | Send back: guidance in Refinement, a plan back to the planner, Ready → Backlog, In progress → Ready ("not yet"), Demo → In progress |
-| `sdlc unstick <id> retry\|replan\|park --reason "<guidance>"` | A story sent back too often, or blocked on a decision |
+| `sdlc unstick <id> retry\|replan\|park\|tester --reason "<guidance>"` | A story sent back too often, or blocked on a decision; `tester` (a blocked story in In progress) has the tester settle the acceptance test in question |
 
 With `humanGates` on, `approve <id>` also passes a card waiting at a human gate on an agent step
 (Review → Testing, Testing → Demo), and `--reject "<why>"` sends it back to In progress, counting
@@ -136,7 +136,8 @@ toward the send-back limit.
   "contextDir": "features",
   "maxSendBacks": 2,
   "loop": { "branch": "sdlc/loop", "worktree": ".sdlc/worktrees/loop", "mainBranch": "main",
-            "install": "npm ci", "prepare": ["docker compose up -d"] },
+            "install": "npm ci", "prepare": ["docker compose -f docker/compose.loop.yml up -d --wait"],
+            "env": { "DATABASE_URL": "postgres://app:app@localhost:55433/app" } },
   "gates": { "commands": ["npm run typecheck", "npm test"] },
   "reviewers": [
     { "agent": "code-reviewer" },
@@ -153,6 +154,10 @@ toward the send-back limit.
 ```
 
 `sdlc config [<key>]` prints the resolved value.
+
+`loop.env` is the environment the loop runs in: the prepare commands, the gates and every agent
+step get it over the shell's own, so the loop's tests use the loop's stack, never yours
+([`docs/loop.md`](docs/loop.md) §7). It cannot carry the Jira credentials.
 
 `humanGates` is off by default (`{}`). Each key is an agent's edge to hold for a person: only
 `review>testing` and `testing>demo`, and anything else fails at load. `holdsSlot` (default `true`)
@@ -192,12 +197,12 @@ lines.
 ## Commands
 
 ```
-sdlc list | show <id> [--json] | validate | next | config [<key>]
-sdlc handoff <id> --from <role> [--verdict forward|send_back|blocked]
+sdlc list | show <id> [--json] | validate | next | config [<key>] | loop-env
+sdlc handoff <id> --from <role> [--verdict forward|send_back|blocked] [--disputes tests]
 sdlc move <id> <state> --by <role> --handoff <file>
 sdlc start <id> | request <id> approve-plan|accept --by <role> --handoff <file>
 sdlc gates <id> | commit <id> --by <role> --message <msg>
-sdlc approve <id> [--reject <why>] | unstick <id> retry|replan|park --reason <words>
+sdlc approve <id> [--reject <why>] | unstick <id> retry|replan|park|tester --reason <words>
 sdlc serve [--port <n>] | board [--out <file>]
 sdlc init-loop --base <ref> [--install] | run [--today YYYY-MM-DD] [--dir <worktree>]
 sdlc jira check | sync | watch [--interval <seconds>]

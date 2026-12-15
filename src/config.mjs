@@ -34,8 +34,13 @@ export const DEFAULTS = {
     mainBranch: "main",
     // Run in a fresh worktree by `init-loop --install`.
     install: "npm ci",
-    // Shell commands the loop script runs before each run; a failure is logged, not fatal.
+    // Shell commands the loop script runs before each run; a failure is logged, not fatal. Where the
+    // loop's own test stack (a database, a service) is started, e.g. `docker compose -f x.yml up -d --wait`.
     prepare: [],
+    // Environment variables the loop runs in: the prepare commands, the gates and every agent step get
+    // them, over the process's own, so a developer's shell cannot point the loop at their database.
+    // The Jira credential variables are never taken from here.
+    env: {},
     // Lock, rerun request, logs and the live activity file.
     stateDir: ".sdlc/run",
   },
@@ -140,6 +145,29 @@ export function loadConfig(root, overrides = {}) {
 
 /** The roles that write handoffs. The human's role is added from the config. */
 export const AGENT_ROLES = ["refiner", "planner", "dispatcher", "tester", "implementer", "reviewer", "demo", "context-writer"];
+
+/**
+ * The config's `loop.env`, checked: names a shell can export, string values, and never the Jira
+ * credential variables (no agent step may hold them; docs/jira.md).
+ */
+export function loopEnv(c) {
+  const raw = c.loop?.env ?? {};
+  if (!isObj(raw)) throw new Error("loop.env must be an object of NAME → value");
+  const out = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) throw new Error(`loop.env: ${k} is not a variable name`);
+    if (!["string", "number", "boolean"].includes(typeof v)) throw new Error(`loop.env: ${k} must be a string`);
+    out[k] = String(v);
+  }
+  return withoutJira(c, out);
+}
+
+/** An environment without the Jira credential variables the config names. */
+export function withoutJira(c, env) {
+  const out = { ...env };
+  for (const k of [c.jira?.emailEnv, c.jira?.tokenEnv]) if (k) delete out[k];
+  return out;
+}
 
 /** A dotted key's value, for the loop script: `sdlc config loop.worktree`. */
 export function configValue(c, key) {

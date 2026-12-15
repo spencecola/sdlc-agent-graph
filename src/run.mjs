@@ -10,7 +10,7 @@
  */
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
-import { PKG_ROOT, findRoot } from "./config.mjs";
+import { PKG_ROOT, findRoot, withoutJira } from "./config.mjs";
 import { SdlcError, project } from "./core.mjs";
 
 export const STEP = {
@@ -93,10 +93,11 @@ export async function runOnce({ today = new Date().toISOString().slice(0, 10), d
   const human = c.human.name;
   runner ??= await loadRunner(c.runner.name, p);
   const cwd = p.home;
-  const env = { ...process.env, PATH: `${shim(p.stateDir)}${delimiter}${process.env.PATH ?? ""}`, SDLC_ROOT: cwd };
-  // No agent gets the Jira credentials: with jira.allowGates on, a transition made with them would
-  // count as the human's approval (docs/jira.md).
-  for (const k of [c.jira?.emailEnv, c.jira?.tokenEnv]) if (k) delete env[k];
+  // The loop's own environment (loop.env) wins over the shell's, so no step falls back to a
+  // developer's database. No agent gets the Jira credentials, whatever either says: with
+  // jira.allowGates on, a transition made with them would count as the human's approval (docs/jira.md).
+  const base = { ...process.env, ...p.loopEnv };
+  const env = withoutJira(c, { ...base, PATH: `${shim(p.stateDir)}${delimiter}${base.PATH ?? ""}`, SDLC_ROOT: cwd });
   const ctx = [
     `You are one step of the build loop (docs/loop.md of the sdlc-agent-graph tool). Work only in ${cwd}, on the branch ${c.loop.branch}.`,
     "Change card state only with the `sdlc` command (it is on your PATH): it refuses moves that are not yours.",
@@ -169,6 +170,14 @@ export async function runOnce({ today = new Date().toISOString().slice(0, 10), d
       prev = key;
 
       if (card.state === "in_progress") {
+        // The implementer disputed an acceptance test it may not edit: the tester settles it (fixes
+        // the test, or says why it stands), and the implementer runs next.
+        if (card.tester_settles) {
+          const t = await step("tester", `Job 3: settle the acceptance test the implementer disputes on story ${id}.`, { id });
+          note(`${id} tester (disputed test): ${t ? `${t.verdict} — ${t.summary}` : "did not finish"}`);
+          if (!t) break;
+          continue;
+        }
         if (!card.acceptance_tests.length) {
           const t = await step("tester", `Job 1: write the acceptance tests for story ${id}.`, { id });
           note(`${id} tester: ${done(t?.summary)}`);

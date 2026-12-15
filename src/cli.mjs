@@ -1,15 +1,15 @@
 /**
  * sdlc — the build loop's graph, from the command line.
  *
- *   list | show <id> [--json] | validate | next | config [<key>]
- *   handoff <id> --from <role> [--verdict forward|send_back|blocked]
+ *   list | show <id> [--json] | validate | next | config [<key>] | loop-env
+ *   handoff <id> --from <role> [--verdict forward|send_back|blocked] [--disputes tests]
  *   move <id> <state> --by <role> --handoff <file>
  *   start <id>                        Ready → In progress, if nothing else is in flight
  *   request <id> approve-plan|accept --by <role> --handoff <file>
  *   gates <id>                        the deterministic checks, recorded for `move`
  *   commit <id> --by <role> --message <msg>   on the loop branch only
  *   approve <id> [--reject <why>]     the human's gates (interactive terminal only)
- *   unstick <id> retry|replan|park --reason <words>   the human: a story that waits on them
+ *   unstick <id> retry|replan|park|tester --reason <words>   the human: a story that waits on them
  *   serve [--port <n>]                the board on 127.0.0.1, where dragging a card is the human's gate
  *   board [--out <file>]              the board as a read-only HTML file
  *   init-loop --base <ref> [--install]   create the loop worktree once
@@ -20,15 +20,15 @@ import { relative } from "node:path";
 import { configValue } from "./config.mjs";
 import { SdlcError, project } from "./core.mjs";
 
-const USAGE = `  list | show <id> [--json] | validate | next | config [<key>]
-  handoff <id> --from <role> [--verdict forward|send_back|blocked]
+const USAGE = `  list | show <id> [--json] | validate | next | config [<key>] | loop-env
+  handoff <id> --from <role> [--verdict forward|send_back|blocked] [--disputes tests]
   move <id> <state> --by <role> --handoff <file>
   start <id>
   request <id> approve-plan|accept --by <role> --handoff <file>
   gates <id>
   commit <id> --by <role> --message <msg>
   approve <id> [--reject <why>]
-  unstick <id> retry|replan|park --reason <words>
+  unstick <id> retry|replan|park|tester --reason <words>
   serve [--port <n>]
   board [--out <file>]
   init-loop --base <ref> [--install]
@@ -63,7 +63,13 @@ export async function main(argv = process.argv.slice(2)) {
         console.log(Array.isArray(v) ? v.join("\n") : typeof v === "object" ? JSON.stringify(v, null, 2) : String(v ?? ""));
         break;
       }
-      case "handoff": console.log(relative(p.home, p.newHandoff(a1, need("from"), flag("verdict")))); break;
+      case "loop-env": {
+        // For the loop script: the loop's environment as shell exports, before its prepare commands.
+        const q = (v) => `'${String(v).replaceAll("'", "'\\''")}'`;
+        for (const [k, v] of Object.entries(p.loopEnv)) console.log(`export ${k}=${q(v)}`);
+        break;
+      }
+      case "handoff": console.log(relative(p.home, p.newHandoff(a1, need("from"), flag("verdict"), flag("disputes")))); break;
       case "move": console.log(p.move(a1, a2, { by: flag("by"), handoff: flag("handoff") })); break;
       case "start": console.log(p.start(a1)); break;
       case "request": console.log(p.request(a1, a2, { by: flag("by"), handoff: flag("handoff") })); break;
